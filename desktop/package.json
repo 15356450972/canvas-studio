@@ -1,6 +1,6 @@
 {
-    "name": "canvas-studio-desktop",
-    "productName": "Canvas Studio",
+    "name": "miaowu-drama-desktop",
+    "productName": "喵呜漫剧",
     "version": "0.18.0",
     "description": "Canvas Studio 桌面壳：用固定的 app://canvas-studio 地址加载前端构建产物。",
     "private": true,

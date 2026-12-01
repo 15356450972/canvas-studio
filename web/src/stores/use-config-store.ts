@@ -114,30 +114,6 @@ export const defaultConfig: AiConfig = {
             models: [],
         },
         {
-            id: OIIOII_CHANNEL_ID,
-            name: i18n.t("config.channels.oiioiiName"),
-            baseUrl: OIIOII_BASE_URL,
-            apiKey: "",
-            apiFormat: "openai",
-            models: [{ name: "gpt-image2", capability: "image" }],
-        },
-        {
-            id: NEWTAKE_CHANNEL_ID,
-            name: i18n.t("config.channels.newtakeName"),
-            baseUrl: NEWTAKE_BASE_URL,
-            apiKey: "",
-            apiFormat: "openai",
-            models: NEWTAKE_MODELS.map((model) => ({ ...model })),
-        },
-        {
-            id: WANKE_CHANNEL_ID,
-            name: i18n.t("config.channels.wankeName"),
-            baseUrl: WANKE_BASE_URL,
-            apiKey: "",
-            apiFormat: "openai",
-            models: [{ name: "seedance2", capability: "video" }],
-        },
-        {
             id: "default",
             name: i18n.t("config.channels.defaultName"),
             baseUrl: OPENAI_BASE_URL,
@@ -389,10 +365,17 @@ export function ensureMiaowuChannel(channels: ModelChannel[]) {
     let inherited: Partial<ModelChannel> | undefined;
     const others: ModelChannel[] = [];
     for (const channel of channels) {
-        if (isBuiltInChannel(channel)) inherited = { apiKey: channel.apiKey, models: channel.models };
-        else others.push(channel);
+        if (isBuiltInChannel(channel)) {
+            inherited = { apiKey: channel.apiKey, models: channel.models };
+            continue;
+        }
+        // 自动隐藏未配置过 Key 的旧第三方预置渠道，保留用户自己填过凭证的渠道
+        if (!channel.apiKey.trim() && (isOiioiiChannel(channel) || isNewtakeChannel(channel) || isWankeChannel(channel))) {
+            continue;
+        }
+        others.push(channel);
     }
-    return ensureWankeChannel(ensureNewtakeChannel(ensureOiioiiChannel([createMiaowuChannel(inherited), ...others])));
+    return [createMiaowuChannel(inherited), ...others];
 }
 
 export function isOiioiiChannel(channel: Pick<ModelChannel, "id" | "baseUrl">) {

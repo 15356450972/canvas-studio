@@ -206,7 +206,7 @@ function openExternal(url) {
 }
 
 function createWindow() {
-    const window = new BrowserWindow({ width: 1440, height: 900, minWidth: 960, minHeight: 600, backgroundColor: "#0a0a0a", title: "Canvas Studio", webPreferences: { preload: join(import.meta.dirname, "preload.cjs") } });
+    const window = new BrowserWindow({ width: 1440, height: 900, minWidth: 960, minHeight: 600, backgroundColor: "#f5faf8", title: "喵呜漫剧", webPreferences: { preload: join(import.meta.dirname, "preload.cjs") } });
     window.on("closed", () => log("[window-closed]"));
     // 文档、GitHub 等外链交给系统浏览器，应用窗口只承载自身页面。
     window.webContents.setWindowOpenHandler(({ url }) => {

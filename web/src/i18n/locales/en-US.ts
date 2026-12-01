@@ -1,7 +1,7 @@
 export default {
     meta: {
-        title: "Canvas Studio",
-        description: "Canvas Studio AI creation workspace",
+        title: "Miaowu Drama",
+        description: "Miaowu Drama AI Studio",
     },
     theme: { toggle: "Toggle theme" },
     common: {
@@ -380,11 +380,12 @@ export default {
         },
     },
     navigation: {
-        canvas: "My Canvases",
+        canvas: "Infinite Canvas",
         image: "Image Studio",
         video: "Video Studio",
+        "comic-drama": "Drama Studio",
         prompts: "Prompt Library",
-        assets: "My Assets",
+        assets: "Assets",
         config: "Settings",
     },
     topNav: {

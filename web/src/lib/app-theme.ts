@@ -1,54 +1,68 @@
 import type { ThemeConfig } from "antd";
 import { theme as antdTheme } from "antd";
 
-const neutral = {
+const palette = {
     light: {
-        primary: "#171717",
-        primaryHover: "#000000",
+        primary: "#0d9488",
+        primaryHover: "#0f766e",
         primaryText: "#ffffff",
+        bgBase: "#f5faf8",
+        bgContainer: "#ffffff",
         elevatedBg: "#ffffff",
-        itemHoverBg: "rgba(23, 23, 23, 0.06)",
-        itemSelectedBg: "rgba(23, 23, 23, 0.1)",
-        itemSelectedHoverBg: "rgba(23, 23, 23, 0.14)",
-        itemText: "#171717",
-        tableSelectedBg: "rgba(17, 17, 17, 0.05)",
-        tableSelectedHoverBg: "rgba(17, 17, 17, 0.08)",
+        border: "#dcebe4",
+        itemHoverBg: "rgba(13, 148, 136, 0.07)",
+        itemSelectedBg: "rgba(13, 148, 136, 0.13)",
+        itemSelectedHoverBg: "rgba(13, 148, 136, 0.18)",
+        itemText: "#134e4a",
+        tableSelectedBg: "rgba(13, 148, 136, 0.06)",
+        tableSelectedHoverBg: "rgba(13, 148, 136, 0.1)",
     },
     dark: {
-        primary: "#fafafa",
-        primaryHover: "#ffffff",
-        primaryText: "#171717",
-        elevatedBg: "#1c1917",
-        itemHoverBg: "rgba(250, 250, 249, 0.08)",
-        itemSelectedBg: "rgba(250, 250, 249, 0.12)",
-        itemSelectedHoverBg: "rgba(250, 250, 249, 0.16)",
-        itemText: "#fafafa",
-        tableSelectedBg: "rgba(255, 255, 255, 0.08)",
-        tableSelectedHoverBg: "rgba(255, 255, 255, 0.12)",
+        primary: "#2dd4bf",
+        primaryHover: "#5eead4",
+        primaryText: "#042f2e",
+        bgBase: "#0f1716",
+        bgContainer: "#152120",
+        elevatedBg: "#192826",
+        border: "#233633",
+        itemHoverBg: "rgba(45, 212, 191, 0.1)",
+        itemSelectedBg: "rgba(45, 212, 191, 0.16)",
+        itemSelectedHoverBg: "rgba(45, 212, 191, 0.22)",
+        itemText: "#ccfbf1",
+        tableSelectedBg: "rgba(45, 212, 191, 0.08)",
+        tableSelectedHoverBg: "rgba(45, 212, 191, 0.14)",
     },
 };
 
 export function getAntThemeConfig(dark: boolean): ThemeConfig {
-    const color = dark ? neutral.dark : neutral.light;
+    const color = dark ? palette.dark : palette.light;
 
     return {
         algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
         cssVar: { key: dark ? "infinite-canvas-dark" : "infinite-canvas-light" },
         token: {
+            borderRadius: 10,
+            borderRadiusLG: 14,
+            borderRadiusSM: 8,
             colorPrimary: color.primary,
             colorInfo: color.primary,
             colorLink: color.primary,
             colorLinkHover: color.primaryHover,
             colorLinkActive: color.primary,
             colorTextLightSolid: color.primaryText,
+            colorBgBase: color.bgBase,
+            colorBgContainer: color.bgContainer,
             colorBgElevated: color.elevatedBg,
+            colorBorder: color.border,
+            colorBorderSecondary: color.border,
             controlItemBgHover: color.itemHoverBg,
             controlItemBgActive: color.itemSelectedBg,
             controlItemBgActiveHover: color.itemSelectedHoverBg,
         },
         components: {
             Button: {
-                primaryShadow: "none",
+                primaryShadow: "0 4px 12px rgba(13, 148, 136, 0.18)",
+                defaultShadow: "none",
             },
             Dropdown: {
                 colorBgElevated: color.elevatedBg,
@@ -63,10 +77,10 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
                 itemHoverBg: color.itemHoverBg,
                 itemSelectedBg: color.itemSelectedBg,
                 itemSelectedColor: color.itemText,
-                darkPopupBg: neutral.dark.elevatedBg,
-                darkItemHoverBg: neutral.dark.itemHoverBg,
-                darkItemSelectedBg: neutral.dark.itemSelectedBg,
-                darkItemSelectedColor: neutral.dark.itemText,
+                darkPopupBg: palette.dark.elevatedBg,
+                darkItemHoverBg: palette.dark.itemHoverBg,
+                darkItemSelectedBg: palette.dark.itemSelectedBg,
+                darkItemSelectedColor: palette.dark.itemText,
             },
             Select: {
                 optionActiveBg: color.itemHoverBg,
