@@ -6,6 +6,11 @@ export function desktopMediaUrl(url: string) {
     return `/__media/${encodeURIComponent(url)}`;
 }
 
+/** 由主进程代为上传（仅 POST/PUT），绕开 Cloudflare R2/S3 及自定义图床的浏览器 CORS 限制。 */
+export function desktopUploadUrl(url: string) {
+    return `/__upload/${encodeURIComponent(url)}`;
+}
+
 async function imageFolder(path: string, init?: RequestInit, kind: "image" | "video" = "image") {
     const response = await fetch(`/__desktop/${kind}-folder${path}`, init);
     const data = (await response.json()) as { path?: string; error?: string };

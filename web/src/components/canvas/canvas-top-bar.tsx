@@ -12,6 +12,7 @@ export function CanvasTopBar({
     title,
     titleDraft,
     isTitleEditing,
+    nodeCount,
     onTitleDraftChange,
     onStartTitleEditing,
     onFinishTitleEditing,
@@ -28,7 +29,6 @@ export function CanvasTopBar({
     exportingVideos,
     onExportVideos,
     onImportImage,
-    onOpenPlugins,
     onUndo,
     onRedo,
     canArrange,
@@ -40,6 +40,7 @@ export function CanvasTopBar({
     title: string;
     titleDraft: string;
     isTitleEditing: boolean;
+    nodeCount?: number;
     onTitleDraftChange: (value: string) => void;
     onStartTitleEditing: () => void;
     onFinishTitleEditing: () => void;
@@ -56,7 +57,6 @@ export function CanvasTopBar({
     exportingVideos: boolean;
     onExportVideos: (selectedOnly: boolean) => void;
     onImportImage: () => void;
-    onOpenPlugins: () => void;
     onUndo: () => void;
     onRedo: () => void;
     canArrange: boolean;
@@ -84,14 +84,14 @@ export function CanvasTopBar({
 
     return (
         <>
-            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between pl-1 pr-4">
-                <div className="pointer-events-auto flex min-w-0 items-center gap-2">
+            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-12 items-center justify-between px-3">
+                <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
                     <Tooltip title={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}>
                         <button
                             type="button"
                             onClick={toggleSidePanel}
                             aria-label={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}
-                            className="grid size-7 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
+                            className="grid size-8 place-items-center rounded-lg transition hover:bg-black/5 dark:hover:bg-white/10"
                             style={{ color: theme.node.text }}
                         >
                             {sidePanelOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
@@ -115,7 +115,7 @@ export function CanvasTopBar({
                             ],
                         }}
                     >
-                        <button type="button" className="grid size-7 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label={t("canvas.openMenu")}>
+                        <button type="button" className="grid size-8 place-items-center rounded-lg transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label={t("canvas.openMenu")}>
                             <Menu className="size-4" />
                         </button>
                     </Dropdown>
@@ -131,13 +131,13 @@ export function CanvasTopBar({
                                     if (event.key === "Enter") onFinishTitleEditing();
                                     if (event.key === "Escape") onCancelTitleEditing();
                                 }}
-                                className="max-w-[280px] bg-transparent p-0 text-left text-lg font-semibold tracking-normal outline-none"
+                                className="max-w-[240px] rounded-md bg-transparent px-1 py-0.5 text-left text-sm font-semibold tracking-normal outline-none"
                                 style={{ color: theme.node.text }}
                             />
                         ) : (
                             <button
                                 type="button"
-                                className="max-w-[280px] truncate border-b border-dashed border-transparent text-left text-lg font-semibold tracking-normal transition hover:border-current"
+                                className="max-w-[240px] truncate rounded-md px-1.5 py-1 text-left text-sm font-semibold tracking-normal transition hover:bg-black/5 dark:hover:bg-white/10"
                                 onDoubleClick={onStartTitleEditing}
                                 title={t("canvas.renameHint")}
                             >
@@ -145,9 +145,17 @@ export function CanvasTopBar({
                             </button>
                         )}
                     </div>
+
+                    {typeof nodeCount === "number" ? (
+                        <div className="ml-1 hidden items-center gap-2 text-[11px] sm:flex" style={{ color: theme.node.muted }}>
+                            <span>节点 {nodeCount}</span>
+                            <span className="opacity-40">·</span>
+                            <span>已保存</span>
+                        </div>
+                    ) : null}
                 </div>
 
-                <div className="pointer-events-auto flex items-center gap-1.5">
+                <div className="pointer-events-auto flex items-center gap-1">
                     <Dropdown
                         trigger={["click"]}
                         placement="bottomRight"
@@ -157,19 +165,19 @@ export function CanvasTopBar({
                             { key: "selected-videos", disabled: !selectedVideoCount, label: t("canvas.export.selectedVideos", { count: selectedVideoCount }), onClick: () => onExportVideos(true) },
                         ] }}
                     >
-                        <button type="button" disabled={!videoCount || exportingVideos} aria-label={t("canvas.export.videos")} aria-busy={exportingVideos} title={t("canvas.export.videosHint")} className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10" style={{ color: theme.node.text }}>
-                            {exportingVideos ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+                        <button type="button" disabled={!videoCount || exportingVideos} aria-label={t("canvas.export.videos")} aria-busy={exportingVideos} title={t("canvas.export.videosHint")} className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10" style={{ color: theme.node.text }}>
+                            {exportingVideos ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
                             <span>{t("canvas.export.videos")}</span>
-                            <ChevronDown className="size-3.5 opacity-50" />
+                            <ChevronDown className="size-3 opacity-50" />
                         </button>
                     </Dropdown>
                     <Tooltip title={t("canvas.layout.hint")}>
-                        <button type="button" disabled={!canArrange} onClick={onArrange} aria-label={t("canvas.layout.arrange")} className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10" style={{ color: theme.node.text }}>
-                            <LayoutGrid className="size-4" />
+                        <button type="button" disabled={!canArrange} onClick={onArrange} aria-label={t("canvas.layout.arrange")} className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10" style={{ color: theme.node.text }}>
+                            <LayoutGrid className="size-3.5" />
                             <span>{t("canvas.layout.arrange")}</span>
                         </button>
                     </Tooltip>
-                    <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} onOpenPlugins={onOpenPlugins} />
+                    <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} />
                 </div>
             </div>
             <Modal title={t("canvas.shortcuts")} open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>

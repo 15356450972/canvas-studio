@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Settings2 } from "lucide-react";
+import { ChevronDown, Settings2 } from "lucide-react";
 import { Button } from "antd";
 
 import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
@@ -14,10 +14,12 @@ type CanvasVideoSettingsPopoverProps = {
     buttonClassName?: string;
     /** Replaces the seconds fragment in the button summary, e.g. when duration follows each shot. */
     secondsLabel?: string;
+    /** Show only size & resolution with a trailing chevron when mode/duration are shown inline. */
+    compactSummary?: boolean;
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
 };
 
-export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClassName, secondsLabel, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
+export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClassName, secondsLabel, compactSummary = false, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
@@ -50,9 +52,14 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
-                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
-                    <span className="truncate">
-                        {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)} · {secondsLabel || videoSecondsLabel(config.videoSeconds)} · {videoModeLabel(config.videoMode)}
+                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={compactSummary ? undefined : <Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
+                    <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                        <span className="truncate">
+                            {compactSummary
+                                ? `${videoSizeLabel(config.size)} · ${videoResolutionLabel(config.vquality)}`
+                                : `${videoResolutionLabel(config.vquality)} · ${videoSizeLabel(config.size)} · ${secondsLabel || videoSecondsLabel(config.videoSeconds)} · ${videoModeLabel(config.videoMode)}`}
+                        </span>
+                        {compactSummary ? <ChevronDown className="size-3 shrink-0 opacity-55" /> : null}
                     </span>
                 </Button>
             </span>
@@ -76,7 +83,7 @@ function VideoSettingsPortal({
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
 }) {
-    const width = 356;
+    const width = 288;
     const gap = 8;
     const margin = 12;
     const alignRight = placement?.endsWith("Right");
@@ -89,24 +96,19 @@ function VideoSettingsPortal({
         width,
         left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)),
         ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }),
-        background: theme.toolbar.panel,
-        borderRadius: 18,
-        boxShadow: "0 18px 54px rgba(28, 25, 23, 0.16)",
-        padding: 18,
-        overflowY: "auto",
-        color: theme.node.text,
     } as const;
 
     return createPortal(
         <div
             ref={panelRef}
-            className="canvas-image-settings-popover"
+            className="canvas-image-settings-popover relative overflow-y-auto rounded-2xl border border-teal-500/25 bg-popover/95 p-3 text-foreground shadow-[0_14px_40px_rgba(13,148,136,0.14)] backdrop-blur-xl dark:border-teal-400/25 dark:shadow-[0_16px_44px_rgba(0,0,0,0.5)]"
             style={style}
             onPointerDown={(event) => event.stopPropagation()}
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-teal-400 via-cyan-400 to-sky-400 opacity-85" />
+            <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-2.5" />
         </div>,
         document.body,
     );

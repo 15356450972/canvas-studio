@@ -1,42 +1,35 @@
-import { create } from "zustand";
+import type { ReactNode } from "react";
 
 import i18n from "@/i18n";
+import type { CanvasResourceKind } from "@/lib/canvas/canvas-resource-references";
+import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 
-import type { CanvasNodeDefinition } from "@/types/canvas-plugin";
-import { CanvasNodeType } from "@/types/canvas";
+export type CanvasNodeResource = { kind: CanvasResourceKind; text?: string; url?: string };
+
+export type CanvasNodeDefinition = {
+    type: string;
+    title: string;
+    icon: ReactNode;
+    description?: string;
+    defaultSize: { width: number; height: number };
+    defaultMetadata?: CanvasNodeMetadata;
+    minimapColor?: string;
+    showInCreateMenu?: boolean;
+    hasSourceHandle?: boolean;
+    keepAspectRatio?: (node: CanvasNodeData) => boolean;
+    resource?: (node: CanvasNodeData) => CanvasNodeResource | null;
+};
 
 const definitions = new Map<string, CanvasNodeDefinition>();
-const ownerByType = new Map<string, string>(); // type -> pluginId; built-in nodes use "builtin".
 
-// Increment the registry version on registration or removal to update dependent UI such as creation menus.
-export const useNodeRegistryVersion = create<{ version: number }>(() => ({ version: 0 }));
-function bump() {
-    useNodeRegistryVersion.setState((state) => ({ version: state.version + 1 }));
-}
-
-export function registerNodeDefinitions(defs: CanvasNodeDefinition[], pluginId = "builtin") {
+export function registerNodeDefinitions(defs: CanvasNodeDefinition[]) {
     defs.forEach((def) => {
         definitions.set(def.type, def);
-        ownerByType.set(def.type, pluginId);
     });
-    bump();
-}
-
-export function unregisterPluginNodes(pluginId: string) {
-    for (const [type, owner] of ownerByType) {
-        if (owner !== pluginId) continue;
-        definitions.delete(type);
-        ownerByType.delete(type);
-    }
-    bump();
 }
 
 export function getNodeDefinition(type: string) {
     return definitions.get(type);
-}
-
-export function getNodePluginId(type: string) {
-    return ownerByType.get(type) || "builtin";
 }
 
 export function listNodeDefinitions() {

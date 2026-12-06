@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { App, Image } from "antd";
@@ -9,6 +9,10 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { isImeComposing, isPlainEnterKey } from "@/lib/keyboard-event";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { resolveCanvasPromptMentions, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+
+export type CanvasPromptChipInputHandle = {
+    triggerMention: () => void;
+};
 
 type Props = {
     value: string;
@@ -32,7 +36,10 @@ type Token =
 
 // Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
 // Serialize new references as stable node tokens; generation resolves them to ordered media labels.
-export function CanvasPromptChipInput({ value, references, onChange, onSubmit, onReferenceSelect, className, style, placeholder }: Props) {
+export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Props>(function CanvasPromptChipInput(
+    { value, references, onChange, onSubmit, onReferenceSelect, className, style, placeholder }: Props,
+    ref,
+) {
     const { message } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
@@ -116,6 +123,29 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, o
         setMention(null);
         setActiveIndex(0);
     };
+
+    useImperativeHandle(ref, () => ({
+        triggerMention: () => {
+            const editor = editorRef.current;
+            if (!editor) return;
+            editor.focus();
+            const selection = window.getSelection();
+            let range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+            if (!range || !editor.contains(range.commonAncestorContainer)) {
+                range = document.createRange();
+                range.selectNodeContents(editor);
+                range.collapse(false);
+            }
+            const node = document.createTextNode("@");
+            range.deleteContents();
+            range.insertNode(node);
+            range.setStartAfter(node);
+            range.collapse(true);
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            syncFromEditor();
+        },
+    }));
 
     const insertReference = (reference: CanvasResourceReference) => {
         const editor = editorRef.current;
@@ -249,7 +279,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, o
             {imagePreview ? <Image src={imagePreview} alt={i18n.t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>
     );
-}
+});
 
 function MentionMenu({ rect, references, activeIndex, theme, onSelect }: { rect: DOMRect | null; references: CanvasResourceReference[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (reference: CanvasResourceReference) => void }) {
     const selectedRef = useRef(false);

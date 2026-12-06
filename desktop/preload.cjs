@@ -5,4 +5,11 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("canvasDesktop", {
     // 渲染进程负责把媒体取成 ArrayBuffer，主进程落盘后立刻开始拖拽。
     dragFile: (name, buffer) => ipcRenderer.send("canvas:drag-file", { name, buffer }),
+    notifyMcpReady: () => ipcRenderer.send("mcp:ready"),
+    onMcpCall: (handler) => {
+        const listener = (_event, payload) => handler(payload);
+        ipcRenderer.on("mcp:call", listener);
+        return () => ipcRenderer.removeListener("mcp:call", listener);
+    },
+    replyMcpCall: (payload) => ipcRenderer.send("mcp:reply", payload),
 });

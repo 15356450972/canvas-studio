@@ -101,7 +101,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                 style={{ width, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                 data-canvas-no-zoom
             >
-                <div className="flex items-center gap-5 px-4 pt-3.5">
+                <div className="flex items-center gap-1 px-3 pt-3">
                     <TabButton label={t("canvas.sidePanel.canvas")} active={tab === "canvas"} theme={theme} onClick={() => setTab("canvas")} />
                     <TabButton label={t("canvas.sidePanel.assets")} active={tab !== "canvas"} theme={theme} onClick={() => setTab("assets")} />
                 </div>
@@ -120,9 +120,17 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
 
 function TabButton({ label, active, theme, onClick }: { label: string; active: boolean; theme: CanvasTheme; onClick: () => void }) {
     return (
-        <button type="button" onClick={onClick} className="relative pb-1.5 text-sm font-semibold transition-opacity" style={{ color: theme.node.text, opacity: active ? 1 : 0.45 }}>
+        <button
+            type="button"
+            onClick={onClick}
+            className="h-8 cursor-pointer rounded-lg px-2.5 text-xs font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+            style={
+                active
+                    ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText }
+                    : { color: theme.node.muted }
+            }
+        >
             {label}
-            {active ? <motion.span layoutId="sidePanelTabIndicator" className="absolute inset-x-0 -bottom-px h-0.5 rounded-full" style={{ background: theme.toolbar.activeText }} transition={{ type: "spring", stiffness: 500, damping: 34 }} /> : null}
         </button>
     );
 }
@@ -131,7 +139,7 @@ function TabButton({ label, active, theme, onClick }: { label: string; active: b
 // Canvas tab: list nodes and center, zoom, and select the clicked node.
 // ---------------------------------------------------------------------------
 
-const NODE_FILTER_VALUES = ["all", CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Text, CanvasNodeType.Audio, CanvasNodeType.Config, CanvasNodeType.Group];
+const NODE_FILTER_VALUES = ["all", CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Text, CanvasNodeType.Audio, CanvasNodeType.Group];
 
 function nodePreviewText(node: CanvasNodeData) {
     if (node.type === CanvasNodeType.Text) return node.metadata?.content || node.metadata?.prompt || "";
@@ -473,7 +481,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, 
                                         <span className="opacity-50">{group.items.length}</span>
                                     </button>
                                     {isCollapsed ? null : (
-                                        <div className="grid grid-cols-2 gap-2 px-1 pb-2 pt-1">
+                                        <div className="grid grid-cols-3 gap-2 px-1 pb-2.5 pt-1">
                                             {group.items.map((asset) => (
                                                 <AssetCard key={asset.id} asset={asset} theme={theme} onInsert={() => onInsert(buildInsertPayload(asset))} onRemove={() => (removeAsset(asset.id), message.success(t("canvas.sidePanel.assetRemoved")))} />
                                             ))}
@@ -521,45 +529,52 @@ function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: 
                 event.dataTransfer.setData(ASSET_DRAG_MIME, asset.id);
                 event.dataTransfer.setData("text/plain", asset.title);
             }}
-            className="group relative aspect-square cursor-grab overflow-hidden rounded-xl border transition duration-200 hover:-translate-y-0.5 hover:shadow-lg active:cursor-grabbing"
-            style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
+            className="group flex cursor-grab flex-col active:cursor-grabbing"
         >
-            <AssetCover asset={asset} />
-            <Dropdown trigger={["click"]} placement="bottomRight" menu={{
-                selectedKeys: [currentGroup ? `group:${currentGroup}` : "ungrouped"],
-                items: [{ type: "group", label: t("assets.group.move"), children: [
-                    { key: "ungrouped", label: t("assets.group.ungrouped"), disabled: !currentGroup },
-                    ...groups.map((group) => ({ key: `group:${group}`, label: group, disabled: currentGroup === group })),
-                ] }],
-                onClick: ({ key, domEvent }) => {
-                    domEvent.stopPropagation();
-                    moveAssets([asset.id], key === "ungrouped" ? undefined : key.slice(6));
-                    message.success(t("assets.group.moved", { count: 1 }));
-                },
-            }}>
-                <button type="button" draggable={false} onPointerDown={(event) => event.stopPropagation()} onDragStart={(event) => { event.preventDefault(); event.stopPropagation(); }} className="absolute right-1 top-1 z-10 grid size-7 place-items-center rounded-md opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100" style={{ color: theme.node.text }} aria-label={t("assets.group.move")} title={t("assets.group.move")}>
-                    <FolderInput className="size-3.5" />
-                </button>
-            </Dropdown>
-            <div className="absolute inset-0 flex items-center justify-center gap-2.5 opacity-0 transition duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
-                <button
-                    type="button"
-                    onClick={onInsert}
-                    className="grid size-8 place-items-center rounded-full bg-white/90 text-stone-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-stone-900 dark:bg-black/60 dark:text-stone-100 dark:hover:bg-black/80"
-                    aria-label={t("canvas.sidePanel.inserted")}
-                >
-                    <Plus className="size-4" />
-                </button>
-                <Popconfirm title={t("canvas.sidePanel.removeAssetTitle")} okText={t("canvas.sidePanel.remove")} cancelText={t("common.cancel")} okButtonProps={{ danger: true }} onConfirm={onRemove}>
+            <div
+                className="relative aspect-square overflow-hidden rounded-lg border transition duration-200 hover:shadow-md"
+                style={{ borderColor: theme.node.stroke, background: asset.kind === "text" ? theme.node.panel : "transparent" }}
+            >
+                <AssetCover asset={asset} />
+                <Dropdown trigger={["click"]} placement="bottomRight" menu={{
+                    selectedKeys: [currentGroup ? `group:${currentGroup}` : "ungrouped"],
+                    items: [{ type: "group", label: t("assets.group.move"), children: [
+                        { key: "ungrouped", label: t("assets.group.ungrouped"), disabled: !currentGroup },
+                        ...groups.map((group) => ({ key: `group:${group}`, label: group, disabled: currentGroup === group })),
+                    ] }],
+                    onClick: ({ key, domEvent }) => {
+                        domEvent.stopPropagation();
+                        moveAssets([asset.id], key === "ungrouped" ? undefined : key.slice(6));
+                        message.success(t("assets.group.moved", { count: 1 }));
+                    },
+                }}>
+                    <button type="button" draggable={false} onPointerDown={(event) => event.stopPropagation()} onDragStart={(event) => { event.preventDefault(); event.stopPropagation(); }} className="absolute right-1 top-1 z-10 grid size-6 place-items-center rounded-md opacity-0 transition-opacity hover:bg-black/15 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100" style={{ color: theme.node.text }} aria-label={t("assets.group.move")} title={t("assets.group.move")}>
+                        <FolderInput className="size-3" />
+                    </button>
+                </Dropdown>
+                <div className="absolute inset-0 flex items-center justify-center gap-1.5 opacity-0 transition duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
                     <button
                         type="button"
-                        className="grid size-8 place-items-center rounded-full bg-white/90 text-stone-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-red-500 dark:bg-black/60 dark:text-stone-100 dark:hover:bg-black/80 dark:hover:text-red-400"
-                        aria-label={t("canvas.sidePanel.removeAsset")}
+                        onClick={onInsert}
+                        className="grid size-7 place-items-center rounded-full bg-white/90 text-stone-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-stone-900 dark:bg-black/65 dark:text-stone-100 dark:hover:bg-black/85"
+                        aria-label={t("canvas.sidePanel.inserted")}
                     >
-                        <Trash2 className="size-4" />
+                        <Plus className="size-3.5" />
                     </button>
-                </Popconfirm>
+                    <Popconfirm title={t("canvas.sidePanel.removeAssetTitle")} okText={t("canvas.sidePanel.remove")} cancelText={t("common.cancel")} okButtonProps={{ danger: true }} onConfirm={onRemove}>
+                        <button
+                            type="button"
+                            className="grid size-7 place-items-center rounded-full bg-white/90 text-stone-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-red-500 dark:bg-black/65 dark:text-stone-100 dark:hover:bg-black/85 dark:hover:text-red-400"
+                            aria-label={t("canvas.sidePanel.removeAsset")}
+                        >
+                            <Trash2 className="size-3.5" />
+                        </button>
+                    </Popconfirm>
+                </div>
             </div>
+            <span className="mt-1 truncate text-center text-[11px] leading-tight opacity-70" title={asset.title}>
+                {asset.title}
+            </span>
         </div>
     );
 }

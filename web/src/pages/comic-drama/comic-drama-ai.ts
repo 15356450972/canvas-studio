@@ -1,18 +1,26 @@
 import { nanoid } from "nanoid";
 import { saveAs } from "file-saver";
 
+import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { requestEdit, requestGeneration, requestImageQuestion } from "@/services/api/image";
-import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, waitForVideoGenerationTask, type VideoGenerationTask } from "@/services/api/video";
+import { createVideoGenerationTask, storeGeneratedVideo, waitForVideoGenerationTask, type VideoGenerationTask } from "@/services/api/video";
 import { persistGeneratedImage } from "@/services/public-upload";
 import { getMediaBlob, resolveMediaUrl, type UploadedFile } from "@/services/file-storage";
 import { resolveImageUrl, type UploadedImage } from "@/services/image-storage";
 import { fetchableMediaUrl } from "@/lib/media-url";
 import { createZip } from "@/lib/zip";
 import { fileExtension, safeFileName } from "@/lib/canvas/canvas-export";
-import { createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
+import { audioMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { fitNodeSize, MEDIA_NODE_DISPLAY_EDGE, nodeSizeFromRatio, videoNodeSize } from "@/lib/canvas/canvas-node-size";
 import type { AiConfig } from "@/stores/use-config-store";
-import type { ComicDramaAsset, ComicDramaAssetKind, ComicDramaProject, ComicDramaShot } from "@/stores/use-comic-drama-store";
+import {
+    getActiveEpisode,
+    getProjectEpisodes,
+    type ComicDramaAsset,
+    type ComicDramaAssetKind,
+    type ComicDramaProject,
+    type ComicDramaShot,
+} from "@/stores/use-comic-drama-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import type { ReferenceImage } from "@/types/image";
 
@@ -70,7 +78,7 @@ function resolveVideoConfig(
         size: overrides?.size || overrides?.aspectRatio || project.videoSize || project.aspectRatio,
         vquality: overrides?.resolution || project.resolution || config.vquality || "720",
         videoSeconds: overrides?.durationSeconds || project.defaultSeconds || config.videoSeconds || "6",
-        videoMode: overrides?.videoMode || project.videoMode || config.videoMode || "frames",
+        videoMode: overrides?.videoMode || project.videoMode || "reference",
     };
 }
 
@@ -178,12 +186,12 @@ export async function splitScriptToShots(
         ? project.assets.map((asset) => `- ${asset.name}（${asset.kind === "character" ? "人物" : asset.kind === "scene" ? "场景" : "道具"}）：${asset.description || asset.prompt}`).join("\n")
         : "暂无预设资产";
     const systemPrompt = [
-        "你是 AI 漫剧分镜导演。请根据剧本和视觉资产表，将剧本拆解为可直接生成分镜图与短视频的连续镜头清单，输出严格 JSON 数组。",
+        "你是 AI 漫剧分镜导演。请根据剧本和视觉资产表，将剧本拆解为可直接生成分镜视频的连续镜头清单，输出严格 JSON 数组。",
         "每个镜头元素格式：",
-        '{"title":"简短镜头名","shotSize":"特写|近景|中景|全景|远景","cameraMove":"固定|缓慢推进|拉远|摇镜|跟拍|环绕","durationSeconds":"5","dialogue":"该镜头对白或旁白，没有则留空","visualDescription":"镜头画面与剧情说明","imagePrompt":"用于生成该镜头首帧画面的中文提示词（融入全局画风、景别、构图、人物服装表情、场景光影，不含字幕）","videoPrompt":"用于图生视频的中文动态提示词（描述镜头运动、人物动作表情变化、环境动态与氛围，延续首帧画面）","assetNames":["本镜头出现的资产名称，必须与给定资产表名称一致"]}',
+        '{"title":"简短镜头名","durationSeconds":"6","videoPrompt":"可直接输入视频模型的完整中文分镜提示词（包含景别、运镜、画面构图、出场角色用 @名称 标记、人物动作表情、对白/旁白声画情绪、场景光影与画风，不含字幕）","assetNames":["本镜头出现的资产名称，必须与给定资产表名称一致"]}',
         "要求：",
-        "- 镜头连贯、叙事节奏紧凑，每个镜头时长建议 4-10 秒，与画面动作量匹配；",
-        "- imagePrompt 聚焦静态首帧构图与细节，videoPrompt 聚焦动态运动与表演；",
+        "- 镜头连贯、叙事节奏紧凑，每个镜头时长建议 4-15 秒，与画面动作量匹配；",
+        "- videoPrompt 必须完整、具体、可直接出片，涉及角色和场景时尽量用 @名称 引用给定资产表中的名称；",
         "- 只输出 JSON 数组，不要额外解释。",
     ].join("\n");
     const userPrompt = [
@@ -242,6 +250,7 @@ export async function splitScriptToShots(
             imagePrompt: draft.imagePrompt || draft.visualDescription,
             videoPrompt: draft.videoPrompt || draft.visualDescription,
             assetIds: matchedIds,
+            includeAssetRefs: true,
             imageStatus: "idle",
             videoStatus: "idle",
         };
@@ -258,13 +267,56 @@ export function buildDefaultAssetPrompt(kind: ComicDramaAssetKind, name: string,
     return [prefix, description, visualStyle].filter(Boolean).join("，");
 }
 
-export async function generateDramaAssetImage(config: AiConfig, project: ComicDramaProject, asset: ComicDramaAsset, signal?: AbortSignal): Promise<UploadedImage> {
-    const size = project.imageSize || (asset.kind === "scene" ? project.aspectRatio : "1:1");
-    const imageConfig = resolveImageConfig(config, project, { size, count: "1" });
+export async function generateDramaAssetImage(
+    config: AiConfig,
+    project: ComicDramaProject,
+    asset: ComicDramaAsset,
+    signal?: AbortSignal,
+    options?: {
+        references?: ReferenceImage[];
+        model?: string;
+        size?: string;
+        quality?: string;
+        background?: string;
+    },
+): Promise<UploadedImage> {
+    const size = options?.size || project.imageSize || (asset.kind === "scene" ? project.aspectRatio : "1:1");
+    const imageConfig = resolveImageConfig(config, project, {
+        size,
+        count: "1",
+        model: options?.model,
+        quality: options?.quality,
+        background: options?.background,
+    });
     const prompt = asset.prompt.trim() || buildDefaultAssetPrompt(asset.kind, asset.name, asset.description, project.visualStyle);
-    const [first] = await requestGeneration(imageConfig, prompt, { signal });
+    const mentionedIds = project.assets
+        .filter((item) => item.id !== asset.id && item.name.trim() && prompt.includes(`@${item.name.trim()}`))
+        .map((item) => item.id);
+    const assetRefs = mentionedIds.length ? await resolveAssetReferences(project.assets, mentionedIds) : [];
+    const references = [...(options?.references || []), ...assetRefs];
+    const [first] = references.length
+        ? await requestEdit(imageConfig, prompt, references, { signal })
+        : await requestGeneration(imageConfig, prompt, { signal });
     if (!first?.dataUrl) throw new Error("模型未返回图片结果");
     return persistGeneratedImage(first.dataUrl, { signal, name: `${project.title}-${asset.name}` });
+}
+
+export async function generateDramaAssetVoice(
+    config: AiConfig,
+    voiceDescription: string,
+    assetName: string,
+    signal?: AbortSignal,
+): Promise<UploadedFile> {
+    const model = config.audioModel || config.model;
+    const sampleText = `你好，我是${assetName || "新角色"}，很高兴在这里见到你。`;
+    const audioConfig: AiConfig = {
+        ...config,
+        model,
+        audioModel: model,
+        audioInstructions: voiceDescription.trim() || config.audioInstructions || "",
+    };
+    const blob = await requestAudioGeneration(audioConfig, voiceDescription.trim() ? sampleText : sampleText, { signal });
+    return storeGeneratedAudio(blob, config.audioFormat || "mp3");
 }
 
 async function resolveAssetReferences(assets: ComicDramaAsset[], assetIds: string[]): Promise<ReferenceImage[]> {
@@ -291,10 +343,10 @@ async function resolveAssetReferences(assets: ComicDramaAsset[], assetIds: strin
 
 export function collectShotAssetIds(project: ComicDramaProject, shot: ComicDramaShot) {
     const ids = new Set<string>(shot.assetIds);
-    const combinedText = `${shot.imagePrompt || ""}\n${shot.videoPrompt || ""}`;
+    const text = shot.videoPrompt || "";
     for (const asset of project.assets) {
         const name = asset.name.trim();
-        if (name && combinedText.includes(`@${name}`)) ids.add(asset.id);
+        if (name && text.includes(`@${name}`)) ids.add(asset.id);
     }
     return Array.from(ids);
 }
@@ -309,12 +361,12 @@ export function composeShotImagePrompt(project: ComicDramaProject, shot: ComicDr
 }
 
 export function composeShotVideoPrompt(project: ComicDramaProject, shot: ComicDramaShot) {
-    const base = shot.videoPrompt.trim() || shot.visualDescription.trim() || shot.imagePrompt.trim();
-    const parts = [base];
-    if (shot.cameraMove) parts.push(`运镜：${shot.cameraMove}`);
-    if (shot.dialogue) parts.push(`画面口型与情绪配合对白：${shot.dialogue}`);
-    if (project.visualStyle) parts.push(`保持风格一致：${project.visualStyle}`);
-    return parts.filter(Boolean).join("。");
+    const direct = shot.videoPrompt.trim();
+    if (direct) return direct;
+    const fallback = [shot.visualDescription.trim(), shot.dialogue.trim() ? `对白：${shot.dialogue.trim()}` : "", shot.imagePrompt.trim(), project.visualStyle.trim()]
+        .filter(Boolean)
+        .join("。");
+    return fallback;
 }
 
 export async function generateShotKeyframeImage(config: AiConfig, project: ComicDramaProject, shot: ComicDramaShot, signal?: AbortSignal): Promise<UploadedImage[]> {
@@ -375,12 +427,15 @@ export async function generateShotVideo(
             });
         }
     }
-    const assetRefs = await resolveAssetReferences(project.assets, collectShotAssetIds(project, shot));
-    for (const ref of assetRefs) {
-        const key = ref.storageKey || ref.dataUrl;
-        if (seenRefKeys.has(key)) continue;
-        seenRefKeys.add(key);
-        references.push(ref);
+    const includeAssetRefs = options?.includeAssetRefs ?? shot.includeAssetRefs ?? true;
+    if (includeAssetRefs) {
+        const assetRefs = await resolveAssetReferences(project.assets, shot.assetIds);
+        for (const ref of assetRefs) {
+            const key = ref.storageKey || ref.dataUrl;
+            if (seenRefKeys.has(key)) continue;
+            seenRefKeys.add(key);
+            references.push(ref);
+        }
     }
     const task = await createVideoGenerationTask(videoConfig, prompt, references, { signal: options?.signal });
     options?.onTaskCreated?.(task);
@@ -398,56 +453,78 @@ export async function resumeShotVideoTask(config: AiConfig, project: ComicDramaP
         videoMode: shot.videoMode,
         model: shot.videoModel,
     });
-    const state = await pollVideoGenerationTask(videoConfig, shot.videoTask, { signal });
-    if (state.status === "failed") throw new Error(state.error);
-    if (state.status === "completed") return storeGeneratedVideo(state.result);
     const result = await waitForVideoGenerationTask(videoConfig, shot.videoTask, { signal });
     return storeGeneratedVideo(result);
 }
 
+async function hydrateShotListMedia(shots: ComicDramaShot[]): Promise<ComicDramaShot[]> {
+    return Promise.all(
+        shots.map(async (shot) => {
+            const hydrateImg = async (media?: ComicDramaShot["image"]) => {
+                if (!media) return media;
+                const url = media.storageKey ? await resolveImageUrl(media.storageKey, media.url) : media.url;
+                return url && url !== media.url ? { ...media, url } : media;
+            };
+            const hydrateVid = async (media?: ComicDramaShot["video"]) => {
+                if (!media) return media;
+                const url = media.storageKey ? await resolveMediaUrl(media.storageKey, media.url) : media.url;
+                return url && url !== media.url ? { ...media, url } : media;
+            };
+            const [image, video, imageHistory, videoHistory] = await Promise.all([
+                hydrateImg(shot.image),
+                hydrateVid(shot.video),
+                shot.imageHistory ? Promise.all(shot.imageHistory.map((item) => hydrateImg(item))) : undefined,
+                shot.videoHistory ? Promise.all(shot.videoHistory.map((item) => hydrateVid(item))) : undefined,
+            ]);
+            return {
+                ...shot,
+                ...(image ? { image } : {}),
+                ...(video ? { video } : {}),
+                ...(imageHistory ? { imageHistory: imageHistory.filter((item): item is NonNullable<typeof item> => Boolean(item)) } : {}),
+                ...(videoHistory ? { videoHistory: videoHistory.filter((item): item is NonNullable<typeof item> => Boolean(item)) } : {}),
+            };
+        }),
+    );
+}
+
 export async function hydrateComicDramaProjectMedia(project: ComicDramaProject): Promise<ComicDramaProject> {
-    const [assets, shots] = await Promise.all([
+    const rawEpisodes = getProjectEpisodes(project);
+    const [assets, episodes] = await Promise.all([
         Promise.all(
             project.assets.map(async (asset) => {
-                if (!asset.storageKey) return asset;
-                const url = await resolveImageUrl(asset.storageKey, asset.imageUrl || "");
-                return url && url !== asset.imageUrl ? { ...asset, imageUrl: url } : asset;
+                let next = asset;
+                if (asset.storageKey) {
+                    const url = await resolveImageUrl(asset.storageKey, asset.imageUrl || "");
+                    if (url && url !== asset.imageUrl) next = { ...next, imageUrl: url };
+                }
+                if (asset.voiceAudioStorageKey) {
+                    const audioUrl = await resolveMediaUrl(asset.voiceAudioStorageKey, asset.voiceAudioUrl || "");
+                    if (audioUrl && audioUrl !== asset.voiceAudioUrl) next = { ...next, voiceAudioUrl: audioUrl };
+                }
+                return next;
             }),
         ),
         Promise.all(
-            project.shots.map(async (shot) => {
-                const hydrateImg = async (media?: ComicDramaShot["image"]) => {
-                    if (!media) return media;
-                    const url = media.storageKey ? await resolveImageUrl(media.storageKey, media.url) : media.url;
-                    return url && url !== media.url ? { ...media, url } : media;
-                };
-                const hydrateVid = async (media?: ComicDramaShot["video"]) => {
-                    if (!media) return media;
-                    const url = media.storageKey ? await resolveMediaUrl(media.storageKey, media.url) : media.url;
-                    return url && url !== media.url ? { ...media, url } : media;
-                };
-                const [image, video, imageHistory, videoHistory] = await Promise.all([
-                    hydrateImg(shot.image),
-                    hydrateVid(shot.video),
-                    shot.imageHistory ? Promise.all(shot.imageHistory.map((item) => hydrateImg(item))) : undefined,
-                    shot.videoHistory ? Promise.all(shot.videoHistory.map((item) => hydrateVid(item))) : undefined,
-                ]);
-                return {
-                    ...shot,
-                    ...(image ? { image } : {}),
-                    ...(video ? { video } : {}),
-                    ...(imageHistory ? { imageHistory: imageHistory.filter((item): item is NonNullable<typeof item> => Boolean(item)) } : {}),
-                    ...(videoHistory ? { videoHistory: videoHistory.filter((item): item is NonNullable<typeof item> => Boolean(item)) } : {}),
-                };
-            }),
+            rawEpisodes.map(async (episode) => ({
+                ...episode,
+                shots: await hydrateShotListMedia(episode.shots),
+            })),
         ),
     ]);
-    return { ...project, assets, shots };
+    const active = episodes.find((ep) => ep.id === project.activeEpisodeId) || episodes[0];
+    return {
+        ...project,
+        assets,
+        episodes,
+        activeEpisodeId: active?.id || project.activeEpisodeId,
+        shots: active?.shots || [],
+    };
 }
 
 export async function exportDramaVideosZip(project: ComicDramaProject) {
     const failed: string[] = [];
     const used = new Set<string>();
+    const epCode = project.episodeCode || `EP${String(getActiveEpisode(project).number).padStart(2, "0")}`;
     const shots = [...project.shots].sort((a, b) => a.sequence - b.sequence).filter((shot) => Boolean(shot.video?.storageKey || shot.video?.url));
     const files: { name: string; data: Blob }[] = [];
     for (const shot of shots) {
@@ -472,9 +549,65 @@ export async function exportDramaVideosZip(project: ComicDramaProject) {
         }
     }
     if (files.length) {
-        saveAs(await createZip(files), `${safeFileName(project.title || "漫剧成片")}-videos.zip`);
+        saveAs(await createZip(files), `${safeFileName(`${project.title || "漫剧成片"}-${epCode}`)}-videos.zip`);
     }
     return { exported: files.length, failed };
+}
+
+export function buildCanvasFromDramaAsset(
+    project: ComicDramaProject,
+    asset: ComicDramaAsset,
+): { title: string; nodes: CanvasNodeData[]; connections: CanvasConnection[] } {
+    const nodes: CanvasNodeData[] = [];
+    const connections: CanvasConnection[] = [];
+    const size = fitNodeSize(asset.width || 1024, asset.height || 1024, 380);
+    const imageNode = createCanvasNode(
+        CanvasNodeType.Image,
+        { x: 160 + size.width / 2, y: 120 + size.height / 2 },
+        asset.storageKey || asset.imageUrl
+            ? {
+                  ...imageMetadata({
+                      url: asset.imageUrl || "",
+                      storageKey: asset.storageKey,
+                      publicUrl: asset.publicUrl,
+                      width: asset.width || 1024,
+                      height: asset.height || 1024,
+                      bytes: 0,
+                      mimeType: asset.mimeType || "image/png",
+                  }),
+                  prompt: asset.prompt || asset.description || "",
+              }
+            : {
+                  status: "idle",
+                  prompt: asset.prompt || asset.description || "",
+              },
+    );
+    imageNode.title = asset.name || "角色设定";
+    imageNode.width = size.width;
+    imageNode.height = size.height;
+    nodes.push(imageNode);
+
+    if (asset.voiceAudioStorageKey || asset.voiceAudioUrl) {
+        const audioNode = createCanvasNode(
+            CanvasNodeType.Audio,
+            { x: 160 + size.width + 240, y: 120 + 100 },
+            audioMetadata({
+                url: asset.voiceAudioUrl || "",
+                storageKey: asset.voiceAudioStorageKey || "",
+                bytes: 0,
+                mimeType: asset.voiceAudioMimeType || "audio/mpeg",
+            }),
+        );
+        audioNode.title = `${asset.name || "角色"} · 音色`;
+        nodes.push(audioNode);
+        connections.push({ id: nanoid(), fromNodeId: imageNode.id, toNodeId: audioNode.id });
+    }
+
+    return {
+        title: `${project.title || "漫剧"} · ${asset.name || "新形象"}`,
+        nodes,
+        connections,
+    };
 }
 
 export function buildCanvasFromDramaProject(project: ComicDramaProject): { title: string; nodes: CanvasNodeData[]; connections: CanvasConnection[] } {
@@ -610,4 +743,92 @@ export function buildCanvasFromDramaProject(project: ComicDramaProject): { title
         nodes,
         connections,
     };
+}
+
+export async function extractLastFrameFromVideo(videoUrl: string, fileName = "prev-last-frame.png"): Promise<File> {
+    const src = fetchableMediaUrl(videoUrl);
+    return new Promise<File>((resolve, reject) => {
+        const video = document.createElement("video");
+        video.crossOrigin = "anonymous";
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "auto";
+        let settled = false;
+
+        const cleanup = () => {
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
+        };
+        const fail = (err: unknown) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err instanceof Error ? err : new Error("无法提取上一镜头尾帧"));
+        };
+
+        video.onerror = () => fail(new Error("加载上一镜头视频失败，无法截取尾帧"));
+        video.onloadedmetadata = () => {
+            const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+            const targetTime = Math.max(0, duration - 0.08);
+            try {
+                video.currentTime = targetTime;
+            } catch (err) {
+                fail(err);
+            }
+        };
+        video.onseeked = () => {
+            try {
+                const width = video.videoWidth || 1280;
+                const height = video.videoHeight || 720;
+                const canvas = document.createElement("canvas");
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext("2d");
+                if (!ctx) return fail(new Error("浏览器画布初始化失败"));
+                ctx.drawImage(video, 0, 0, width, height);
+                canvas.toBlob(
+                    (blob) => {
+                        if (!blob) return fail(new Error("尾帧导出为空"));
+                        settled = true;
+                        cleanup();
+                        resolve(new File([blob], fileName, { type: "image/png" }));
+                    },
+                    "image/png",
+                    0.96,
+                );
+            } catch (err) {
+                fail(err);
+            }
+        };
+        video.src = src;
+    });
+}
+
+export function exportDramaShotSheet(project: ComicDramaProject) {
+    const ep = project.episodeCode || "EP01";
+    const assetMap = new Map(project.assets.map((asset) => [asset.id, asset]));
+    const lines: string[] = [
+        `# ${project.title || "未命名漫剧"} · ${ep} 分镜任务表`,
+        "",
+        `- 题材：${project.genre || "漫剧"}`,
+        `- 比例：${project.aspectRatio} ｜ 默认时长：${project.defaultSeconds}s ｜ 分辨率：${project.resolution}p`,
+        `- 总镜头数：${project.shots.length} ｜ 已出视频：${project.shots.filter((s) => Boolean(s.video?.url)).length}`,
+        "",
+    ];
+    [...project.shots]
+        .sort((a, b) => a.sequence - b.sequence)
+        .forEach((shot) => {
+            const boundNames = collectShotAssetIds(project, shot)
+                .map((id) => assetMap.get(id)?.name)
+                .filter(Boolean);
+            lines.push(`## ${ep}-视频${shot.sequence} · ${shot.title || `镜头 ${shot.sequence}`}`);
+            lines.push(`- 参数：${shot.durationSeconds || project.defaultSeconds}秒 / ${shot.resolution || project.resolution}p`);
+            if (boundNames.length) lines.push(`- 关联参考：${boundNames.map((n) => `@${n}`).join(" ")}`);
+            if (shot.videoPrompt) lines.push(`- 提示词：${shot.videoPrompt}`);
+            lines.push(`- 状态：${shot.video?.url ? "已生成视频" : "待生成"}`);
+            lines.push("");
+        });
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    saveAs(blob, `${safeFileName(`${project.title || "漫剧"}-${ep}-分镜表`)}.md`);
 }

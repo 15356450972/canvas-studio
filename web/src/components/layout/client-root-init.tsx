@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { App } from "antd";
 import { useTranslation } from "react-i18next";
 
+import { attachDesktopMcpBridge } from "@/services/desktop-mcp-bridge";
 import { useConfigStore } from "@/stores/use-config-store";
 
 export function ClientRootInit({ children }: { children: ReactNode }) {
@@ -31,6 +32,8 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         else if (result.status === "missing-base-url") message.error(t("config.importedChannelBaseUrlRequired"));
         else message.error(t("config.importedChannelBaseUrlInvalid"));
     }, [importChannelCredentials, message, openConfigDialog, t]);
+
+    useEffect(() => attachDesktopMcpBridge(), []);
 
     return <>{children}</>;
 }

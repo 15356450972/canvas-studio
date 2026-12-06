@@ -64,7 +64,26 @@ export type WebdavSyncConfig = {
     directory: string;
     lastSyncedAt: string;
 };
-export type ConfigTabKey = "channels" | "local-proxy" | "preferences" | "prompt-sources" | "webdav" | "local-storage";
+
+export type PublicUploadMode = "auto" | "r2" | "custom";
+
+export type PublicUploadConfig = {
+    mode: PublicUploadMode;
+    r2Endpoint: string;
+    r2Bucket: string;
+    r2AccessKeyId: string;
+    r2SecretAccessKey: string;
+    r2PublicBaseUrl: string;
+    r2Region: string;
+    r2PathPrefix: string;
+    customUploadUrl: string;
+    customFieldName: string;
+    customAuthHeader: string;
+    customUrlPath: string;
+    fallbackToFree: boolean;
+};
+
+export type ConfigTabKey = "channels" | "local-proxy" | "public-upload" | "preferences" | "prompt-sources" | "webdav" | "local-storage";
 
 export type ChannelCredentialsImportResult = {
     status: "created" | "updated" | "missing-base-url" | "invalid-base-url";
@@ -161,9 +180,26 @@ export const defaultWebdavSyncConfig: WebdavSyncConfig = {
     lastSyncedAt: "",
 };
 
+export const defaultPublicUploadConfig: PublicUploadConfig = {
+    mode: "auto",
+    r2Endpoint: "",
+    r2Bucket: "",
+    r2AccessKeyId: "",
+    r2SecretAccessKey: "",
+    r2PublicBaseUrl: "",
+    r2Region: "auto",
+    r2PathPrefix: "miaowu",
+    customUploadUrl: "",
+    customFieldName: "file",
+    customAuthHeader: "",
+    customUrlPath: "",
+    fallbackToFree: true,
+};
+
 type ConfigStore = {
     config: AiConfig;
     webdav: WebdavSyncConfig;
+    publicUpload: PublicUploadConfig;
     configVersion: number;
     isConfigOpen: boolean;
     configTab: ConfigTabKey;
@@ -171,6 +207,7 @@ type ConfigStore = {
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
     importChannelCredentials: (input: { baseUrl?: string | null; apiKey?: string | null }) => ChannelCredentialsImportResult;
     updateWebdavConfig: <K extends keyof WebdavSyncConfig>(key: K, value: WebdavSyncConfig[K]) => void;
+    updatePublicUploadConfig: <K extends keyof PublicUploadConfig>(key: K, value: PublicUploadConfig[K]) => void;
     isAiConfigReady: (config: AiConfig, model: string) => boolean;
     openConfigDialog: (shouldPromptContinue?: boolean, tab?: ConfigTabKey) => void;
     setConfigDialogOpen: (isOpen: boolean) => void;
@@ -239,6 +276,7 @@ export const useConfigStore = create<ConfigStore>()(
         (set, get) => ({
             config: defaultConfig,
             webdav: defaultWebdavSyncConfig,
+            publicUpload: defaultPublicUploadConfig,
             configVersion: CONFIG_VERSION,
             isConfigOpen: false,
             configTab: "channels",
@@ -263,6 +301,13 @@ export const useConfigStore = create<ConfigStore>()(
                         [key]: value,
                     },
                 })),
+            updatePublicUploadConfig: (key, value) =>
+                set((state) => ({
+                    publicUpload: {
+                        ...state.publicUpload,
+                        [key]: value,
+                    },
+                })),
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
             openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => set({ isConfigOpen: true, shouldPromptContinue, configTab }),
             setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen }),
@@ -270,11 +315,12 @@ export const useConfigStore = create<ConfigStore>()(
         }),
         {
             name: CONFIG_STORE_KEY,
-            partialize: (state) => ({ config: state.config, webdav: state.webdav }),
+            partialize: (state) => ({ config: state.config, webdav: state.webdav, publicUpload: state.publicUpload }),
             merge: (persisted, current) => {
                 const persistedState = (persisted || {}) as Partial<ConfigStore>;
                 const persistedConfig = (persistedState.config || {}) as Partial<AiConfig>;
                 const persistedWebdav = (persistedState.webdav || {}) as Partial<WebdavSyncConfig>;
+                const persistedPublicUpload = (persistedState.publicUpload || {}) as Partial<PublicUploadConfig>;
                 const config = { ...defaultConfig, ...persistedConfig };
                 if (!Array.isArray(persistedConfig.channels)) config.channels = [];
                 const channels = normalizeChannels(config);
@@ -282,6 +328,7 @@ export const useConfigStore = create<ConfigStore>()(
                 return {
                     ...current,
                     webdav: { ...defaultWebdavSyncConfig, ...persistedWebdav },
+                    publicUpload: { ...defaultPublicUploadConfig, ...persistedPublicUpload },
                     config: {
                         ...config,
                         channelMode: "local",

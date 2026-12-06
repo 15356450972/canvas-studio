@@ -94,8 +94,8 @@ function sleep(ms: number, signal?: AbortSignal) {
 function createPoll(signal?: AbortSignal) {
     return async function poll<T, R>(request: () => Promise<T>, extract: (value: T) => R | null | undefined | false, options?: PluginPollOptions): Promise<R> {
         const intervalMs = options?.intervalMs ?? 2500;
-        const timeoutMs = options?.timeoutMs ?? 300000;
-        const deadline = performance.now() + timeoutMs;
+        const timeoutMs = options?.timeoutMs ?? 0;
+        const deadline = timeoutMs > 0 ? performance.now() + timeoutMs : Number.POSITIVE_INFINITY;
         for (;;) {
             if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
             const result = extract(await request());
@@ -539,7 +539,7 @@ async function generateVideo({
       return null;
     },
     (result) => result,
-    { intervalMs: 2500, timeoutMs: 300000 },
+    { intervalMs: 2500 },
   );
 }
 
@@ -699,7 +699,7 @@ async function generateVideo({
       const separator = uri.includes("?") ? "&" : "?";
       return { url: uri + separator + "key=" + apiKey };
     },
-    { intervalMs: 5000, timeoutMs: 300000 },
+    { intervalMs: 5000 },
   );
 }
 

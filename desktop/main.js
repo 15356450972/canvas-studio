@@ -7,6 +7,7 @@ import { basename, join, normalize, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { handleImageFolder } from "./image-folder.js";
+import { startMcpBridge } from "./mcp-bridge.js";
 
 // 窗口“自己消失”时，终端里的输出会随父进程一起没掉，崩溃报告又只在硬崩溃时才有。
 // 这里把启动、退出、信号、渲染进程崩溃、未捕获异常都写到 userData/main.log，事后可以直接看是谁让进程退出的。
@@ -89,12 +90,18 @@ const upstreams = {
     __miaowu: (rest) => `https://api.miaowuai.store${rest}`,
     __oiioii: (rest) => `http://64.83.9.159:18481${rest}`,
     __uguu: (rest) => `https://uguu.se${rest}`,
+    __pomf: (rest) => `https://pomf.lain.la${rest}`,
     __tos: (rest) => {
         const [, host, path] = rest.match(/^\/([-0-9A-Za-z.]+)(.*)$/) || [];
         return host && /\.(volces|volcengine)\.com$/i.test(host) ? `https://${host}${path || "/"}` : null;
     },
     // 很多图床不允许网页跨域读取，页面直接下载会失败并退回成只存链接；由主进程代为下载（仅 GET）。
     __media: (rest) => {
+        const target = decodeURIComponent(rest.slice(1));
+        return /^https?:\/\//i.test(target) ? target : null;
+    },
+    // 由主进程代为上传（仅 POST/PUT），绕开 Cloudflare R2 / S3 及自定义图床的浏览器 CORS 限制。
+    __upload: (rest) => {
         const target = decodeURIComponent(rest.slice(1));
         return /^https?:\/\//i.test(target) ? target : null;
     },
@@ -155,21 +162,15 @@ function freePort() {
 
 async function startDevServer() {
     const webDir = join(import.meta.dirname, "../web");
-    // Tailwind v4 按 process.cwd() 扫描 class；从 desktop/ 启动时扫不到 web/src，工具类会整包缺失，页面塌成左上角。
-    // 先切到 web 再起 Vite，听完再切回，避免主进程其它相对路径被带偏。
-    const previousCwd = process.cwd();
+    // Tailwind v4 在首次处理 CSS 时按 process.cwd() 扫描源码；不能切回 launchd 默认的 /，否则会扫描整个磁盘并卡死主进程。
     process.chdir(webDir);
-    try {
-        const { createServer } = await import(pathToFileURL(join(webDir, "node_modules/vite/dist/node/index.js")).href);
-        const port = await freePort();
-        // 页面地址是 app://，Vite 客户端无法从中推出 websocket 地址，必须显式指定。
-        const server = await createServer({ root: webDir, server: { host: "127.0.0.1", port, strictPort: true, hmr: { protocol: "ws", host: "127.0.0.1", clientPort: port } } });
-        await server.listen();
-        app.on("will-quit", () => void server.close());
-        return `http://127.0.0.1:${port}`;
-    } finally {
-        process.chdir(previousCwd);
-    }
+    const { createServer } = await import(pathToFileURL(join(webDir, "node_modules/vite/dist/node/index.js")).href);
+    const port = await freePort();
+    // 页面地址是 app://，Vite 客户端无法从中推出 websocket 地址，必须显式指定。
+    const server = await createServer({ root: webDir, server: { host: "127.0.0.1", port, strictPort: true, hmr: { protocol: "ws", host: "127.0.0.1", clientPort: port } } });
+    await server.listen();
+    app.on("will-quit", () => void server.close());
+    return `http://127.0.0.1:${port}`;
 }
 
 async function serveDev(request, url) {
@@ -194,6 +195,7 @@ async function handle(request) {
         if (prefix === "__desktop") return await handleImageFolder(request, rest, BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]);
         if (!prefix || !Object.hasOwn(upstreams, prefix)) return devServerUrl ? await serveDev(request, url) : await serveStatic(url.pathname);
         if (prefix === "__media" && request.method !== "GET") return new Response("method not allowed", { status: 405 });
+        if (prefix === "__upload" && request.method !== "POST" && request.method !== "PUT") return new Response("method not allowed", { status: 405 });
         const target = upstreams[prefix](`${rest}${url.search}`);
         return target ? await forward(request, target) : new Response("forbidden", { status: 403 });
     } catch (error) {
@@ -219,6 +221,7 @@ function createWindow() {
         openExternal(url);
     });
     void window.loadURL(`${ORIGIN}/`);
+    return window;
 }
 
 // standard：启用 IndexedDB / localStorage 和相对路径解析；secure：启用选择文件夹等仅安全上下文可用的 API。
@@ -249,6 +252,7 @@ if (!app.requestSingleInstanceLock()) {
         ignoreNonLatin1ResponseHeaders();
         protocol.handle("app", handle);
         if (devMode) devServerUrl = await startDevServer();
+        await startMcpBridge({ ensureWindow: createWindow, log });
         createWindow();
         app.on("activate", () => {
             if (!BrowserWindow.getAllWindows().length) createWindow();

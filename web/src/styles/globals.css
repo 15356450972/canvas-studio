@@ -1,3 +1,5 @@
+@layer theme, base, components, utilities;
+@import "antd/dist/reset.css" layer(base);
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -609,3 +611,39 @@
     border-radius: 0.6rem;
     font-size: 0.75rem;
 }
+
+.studio-scrollbar {
+    scrollbar-color: rgba(88, 114, 108, 0.28) transparent;
+    scrollbar-width: thin;
+}
+
+.studio-scrollbar::-webkit-scrollbar {
+    height: 5px;
+    width: 5px;
+}
+
+.studio-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.studio-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(88, 114, 108, 0.28);
+    border-radius: 999px;
+}
+
+.studio-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(13, 148, 136, 0.45);
+}
+
+.dark .studio-scrollbar {
+    scrollbar-color: rgba(153, 246, 228, 0.2) transparent;
+}
+
+.dark .studio-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(153, 246, 228, 0.2);
+}
+
+.dark .studio-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(45, 212, 191, 0.42);
+}
+

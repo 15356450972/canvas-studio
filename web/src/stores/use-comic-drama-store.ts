@@ -9,12 +9,21 @@ export type ComicDramaAspectRatio = "9:16" | "16:9" | "1:1";
 export type ComicDramaAssetKind = "character" | "scene" | "prop";
 export type ComicDramaMediaStatus = "idle" | "loading" | "success" | "error";
 
+export type ComicDramaAssetVoiceMode = "text" | "audio";
+
 export type ComicDramaAsset = {
     id: string;
     kind: ComicDramaAssetKind;
     name: string;
     description: string;
     prompt: string;
+    episodeIds?: string[];
+    voiceMode?: ComicDramaAssetVoiceMode;
+    voiceDescription?: string;
+    voiceAudioUrl?: string;
+    voiceAudioStorageKey?: string;
+    voiceAudioMimeType?: string;
+    voiceAudioName?: string;
     status: ComicDramaMediaStatus;
     error?: string;
     imageUrl?: string;
@@ -69,6 +78,8 @@ export type ComicDramaShot = {
     imagePrompt: string;
     videoPrompt: string;
     assetIds: string[];
+    includeAssetRefs?: boolean;
+    usePrevLastFrame?: boolean;
     imageStatus: ComicDramaMediaStatus;
     imageError?: string;
     image?: ComicDramaImageMedia;
@@ -80,9 +91,22 @@ export type ComicDramaShot = {
     videoTask?: VideoGenerationTask;
 };
 
+export type ComicDramaEpisode = {
+    id: string;
+    number: number;
+    title: string;
+    script: string;
+    shots: ComicDramaShot[];
+    createdAt: string;
+    updatedAt: string;
+};
+
 export type ComicDramaProject = {
     id: string;
     title: string;
+    episodeCode?: string;
+    activeEpisodeId?: string;
+    episodes?: ComicDramaEpisode[];
     genre: string;
     aspectRatio: ComicDramaAspectRatio;
     visualStyle: string;
@@ -142,6 +166,18 @@ export const VISUAL_STYLE_PRESETS = [
 
 export const GENRE_OPTIONS = ["漫剧", "真人短剧", "国风动画", "悬疑反转", "科幻冒险", "广告故事"] as const;
 
+const CN_NUMS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+
+export function formatEpisodeCode(number: number) {
+    return `EP${String(Math.max(1, Math.floor(number))).padStart(2, "0")}`;
+}
+
+export function formatEpisodeDefaultTitle(number: number) {
+    const n = Math.max(1, Math.floor(number));
+    if (n <= 10) return `第${CN_NUMS[n]}集`;
+    return `第 ${n} 集`;
+}
+
 export function createEmptyAsset(kind: ComicDramaAssetKind = "character"): ComicDramaAsset {
     return {
         id: nanoid(),
@@ -166,6 +202,7 @@ export function createEmptyShot(sequence: number, defaultSeconds = "6"): ComicDr
         imagePrompt: "",
         videoPrompt: "",
         assetIds: [],
+        includeAssetRefs: true,
         imageStatus: "idle",
         videoStatus: "idle",
     };
@@ -173,6 +210,99 @@ export function createEmptyShot(sequence: number, defaultSeconds = "6"): ComicDr
 
 export function reindexShots(shots: ComicDramaShot[]): ComicDramaShot[] {
     return shots.map((shot, index) => ({ ...shot, sequence: index + 1 }));
+}
+
+export function createEmptyEpisode(
+    number: number,
+    defaultSeconds = "6",
+    patch?: Partial<Pick<ComicDramaEpisode, "id" | "title" | "script" | "shots">>,
+): ComicDramaEpisode {
+    const now = new Date().toISOString();
+    return {
+        id: patch?.id || nanoid(),
+        number,
+        title: patch?.title?.trim() || formatEpisodeDefaultTitle(number),
+        script: patch?.script ?? "",
+        shots: patch?.shots ?? [createEmptyShot(1, defaultSeconds)],
+        createdAt: now,
+        updatedAt: now,
+    };
+}
+
+export function reindexEpisodes(episodes: ComicDramaEpisode[]): ComicDramaEpisode[] {
+    return episodes.map((ep, index) => ({ ...ep, number: index + 1 }));
+}
+
+export function getProjectEpisodes(project: ComicDramaProject): ComicDramaEpisode[] {
+    if (project.episodes && project.episodes.length > 0) return project.episodes;
+    return [
+        {
+            id: project.activeEpisodeId || `ep-${project.id}-1`,
+            number: 1,
+            title: formatEpisodeDefaultTitle(1),
+            script: project.script || "",
+            shots: project.shots || [],
+            createdAt: project.createdAt,
+            updatedAt: project.updatedAt,
+        },
+    ];
+}
+
+export function getActiveEpisode(project: ComicDramaProject): ComicDramaEpisode {
+    const episodes = getProjectEpisodes(project);
+    return episodes.find((ep) => ep.id === project.activeEpisodeId) || episodes[0];
+}
+
+export function withActiveEpisode(project: ComicDramaProject, episodeId: string): ComicDramaProject {
+    const episodes = getProjectEpisodes(project);
+    const target = episodes.find((ep) => ep.id === episodeId) || episodes[0];
+    return {
+        ...project,
+        episodes,
+        activeEpisodeId: target.id,
+        episodeCode: formatEpisodeCode(target.number),
+        script: target.script,
+        shots: target.shots,
+    };
+}
+
+function syncProjectEpisodes(prev: ComicDramaProject, next: ComicDramaProject, now: string): ComicDramaProject {
+    const prevEpisodes = getProjectEpisodes(prev);
+    const episodesExplicitlyUpdated = next.episodes !== prev.episodes && Array.isArray(next.episodes) && next.episodes.length > 0;
+    const activeSwitched = Boolean(next.activeEpisodeId && next.activeEpisodeId !== prev.activeEpisodeId);
+
+    if (episodesExplicitlyUpdated || activeSwitched) {
+        const baseList = episodesExplicitlyUpdated ? reindexEpisodes(next.episodes!) : prevEpisodes;
+        const target = baseList.find((ep) => ep.id === next.activeEpisodeId) || baseList[0];
+        return {
+            ...next,
+            episodes: baseList,
+            activeEpisodeId: target.id,
+            episodeCode: formatEpisodeCode(target.number),
+            script: target.script,
+            shots: target.shots,
+            updatedAt: now,
+        };
+    }
+
+    const active = prevEpisodes.find((ep) => ep.id === (next.activeEpisodeId || prev.activeEpisodeId)) || prevEpisodes[0];
+    const scriptChanged = next.script !== prev.script;
+    const shotsChanged = next.shots !== prev.shots;
+    const episodes =
+        scriptChanged || shotsChanged
+            ? prevEpisodes.map((ep) =>
+                  ep.id === active.id
+                      ? { ...ep, script: next.script, shots: next.shots, updatedAt: now }
+                      : ep,
+              )
+            : prevEpisodes;
+    return {
+        ...next,
+        episodes,
+        activeEpisodeId: active.id,
+        episodeCode: next.episodeCode || formatEpisodeCode(active.number),
+        updatedAt: now,
+    };
 }
 
 export const useComicDramaStore = create<ComicDramaStore>()(
@@ -185,9 +315,16 @@ export const useComicDramaStore = create<ComicDramaStore>()(
                 comicDramaStorage.requireReady();
                 const now = new Date().toISOString();
                 const id = nanoid();
+                const firstEpisode = createEmptyEpisode(1, "6", {
+                    script: patch?.script || "",
+                    shots: [createEmptyShot(1, "6")],
+                });
                 const project: ComicDramaProject = {
                     id,
-                    title: patch?.title?.trim() || `未命名漫剧`,
+                    title: patch?.title?.trim() || "未命名漫剧",
+                    episodeCode: formatEpisodeCode(1),
+                    activeEpisodeId: firstEpisode.id,
+                    episodes: [firstEpisode],
                     genre: patch?.genre || "漫剧",
                     aspectRatio: patch?.aspectRatio || "9:16",
                     visualStyle: patch?.visualStyle ?? "",
@@ -196,9 +333,9 @@ export const useComicDramaStore = create<ComicDramaStore>()(
                     textModel: "",
                     imageModel: "",
                     videoModel: "",
-                    script: patch?.script || "",
+                    script: firstEpisode.script,
                     assets: [],
-                    shots: [],
+                    shots: firstEpisode.shots,
                     createdAt: now,
                     updatedAt: now,
                 };
@@ -213,14 +350,18 @@ export const useComicDramaStore = create<ComicDramaStore>()(
                 comicDramaStorage.requireReady();
                 const now = new Date().toISOString();
                 set((state) => ({
-                    projects: state.projects.map((project) => (project.id === id ? { ...project, ...patch, updatedAt: now } : project)),
+                    projects: state.projects.map((project) =>
+                        project.id === id ? syncProjectEpisodes(project, { ...project, ...patch }, now) : project,
+                    ),
                 }));
             },
             mutateProject: (id, updater) => {
                 comicDramaStorage.requireReady();
                 const now = new Date().toISOString();
                 set((state) => ({
-                    projects: state.projects.map((project) => (project.id === id ? { ...updater(project), updatedAt: now } : project)),
+                    projects: state.projects.map((project) =>
+                        project.id === id ? syncProjectEpisodes(project, updater(project), now) : project,
+                    ),
                 }));
             },
             deleteProject: (id) => {
@@ -245,7 +386,10 @@ export const useComicDramaStore = create<ComicDramaStore>()(
                     if (error) return comicDramaStorage.finishHydration(error);
                     useComicDramaStore.setState((current) => ({
                         hydrated: true,
-                        activeProjectId: current.activeProjectId && current.projects.some((item) => item.id === current.activeProjectId) ? current.activeProjectId : current.projects[0]?.id || null,
+                        activeProjectId:
+                            current.activeProjectId && current.projects.some((item) => item.id === current.activeProjectId)
+                                ? current.activeProjectId
+                                : current.projects[0]?.id || null,
                     }));
                     comicDramaStorage.finishHydration();
                 };

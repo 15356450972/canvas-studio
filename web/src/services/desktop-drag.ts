@@ -1,8 +1,24 @@
 import { fetchableMediaUrl } from "@/lib/media-url";
 import { isDesktop } from "@/services/desktop";
 
+export type DesktopMcpCallPayload = {
+    id: string;
+    method: string;
+    params?: Record<string, unknown>;
+};
+
+export type DesktopMcpReplyPayload = {
+    id: string;
+    ok: boolean;
+    result?: unknown;
+    error?: string;
+};
+
 type DesktopDragBridge = {
     dragFile: (name: string, buffer: ArrayBuffer) => void;
+    notifyMcpReady?: () => void;
+    onMcpCall?: (handler: (payload: DesktopMcpCallPayload) => void) => () => void;
+    replyMcpCall?: (payload: DesktopMcpReplyPayload) => void;
 };
 
 declare global {

@@ -1,13 +1,28 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef, type KeyboardEvent } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef, type KeyboardEvent, type UIEvent } from "react";
 import { Image as ImageIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { ComicDramaAsset, ComicDramaAssetKind } from "@/stores/use-comic-drama-store";
 
-const KIND_STYLE: Record<ComicDramaAssetKind, { label: string; badge: string }> = {
-    character: { label: "人物", badge: "bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300" },
-    scene: { label: "场景", badge: "bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300" },
-    prop: { label: "道具", badge: "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300" },
+const KIND_STYLE: Record<ComicDramaAssetKind, { label: string; badge: string; chipBound: string; chipUnbound: string }> = {
+    character: {
+        label: "人物",
+        badge: "bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300",
+        chipBound: "rounded-[3px] bg-teal-500/15 text-teal-700 shadow-[0_0_0_1px_rgba(13,148,136,0.45)] dark:bg-teal-400/20 dark:text-teal-200 dark:shadow-[0_0_0_1px_rgba(45,212,191,0.55)]",
+        chipUnbound: "rounded-[3px] bg-muted text-muted-foreground shadow-[0_0_0_1px_rgba(120,113,108,0.35)]",
+    },
+    scene: {
+        label: "场景",
+        badge: "bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300",
+        chipBound: "rounded-[3px] bg-sky-500/15 text-sky-700 shadow-[0_0_0_1px_rgba(14,165,233,0.45)] dark:bg-sky-400/20 dark:text-sky-200 dark:shadow-[0_0_0_1px_rgba(56,189,248,0.55)]",
+        chipUnbound: "rounded-[3px] bg-muted text-muted-foreground shadow-[0_0_0_1px_rgba(120,113,108,0.35)]",
+    },
+    prop: {
+        label: "道具",
+        badge: "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300",
+        chipBound: "rounded-[3px] bg-amber-500/15 text-amber-700 shadow-[0_0_0_1px_rgba(245,158,11,0.45)] dark:bg-amber-400/20 dark:text-amber-200 dark:shadow-[0_0_0_1px_rgba(251,191,36,0.55)]",
+        chipUnbound: "rounded-[3px] bg-muted text-muted-foreground shadow-[0_0_0_1px_rgba(120,113,108,0.35)]",
+    },
 };
 
 type MentionRange = { start: number; end: number; query: string };
@@ -22,12 +37,17 @@ type MentionTextareaProps = {
     value: string;
     onChange: (value: string) => void;
     assets: ComicDramaAsset[];
+    boundAssetIds?: string[];
     onMentionAsset: (assetId: string) => void;
     onPasteFiles?: (files: File[]) => void;
     onSubmitShortcut?: () => void;
     placeholder?: string;
     className?: string;
 };
+
+function escapeRegExp(text: string) {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function findMentionRange(text: string, caret: number): MentionRange | null {
     const before = text.slice(0, caret);
@@ -48,13 +68,48 @@ export function extractMentionedAssetIds(text: string, assets: ComicDramaAsset[]
     return found;
 }
 
+type TextSegment = { text: string; asset?: ComicDramaAsset };
+
+function splitMentionSegments(text: string, assets: ComicDramaAsset[]): TextSegment[] {
+    if (!text) return [];
+    const namedAssets = assets
+        .map((asset) => ({ asset, name: asset.name.trim() }))
+        .filter((item) => item.name.length > 0)
+        .sort((a, b) => b.name.length - a.name.length);
+    if (!namedAssets.length) return [{ text }];
+
+    const byName = new Map<string, ComicDramaAsset>();
+    for (const item of namedAssets) {
+        if (!byName.has(item.name)) byName.set(item.name, item.asset);
+    }
+    const pattern = new RegExp(`@(${Array.from(byName.keys()).map(escapeRegExp).join("|")})`, "g");
+    const segments: TextSegment[] = [];
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+        if (match.index > lastIndex) {
+            segments.push({ text: text.slice(lastIndex, match.index) });
+        }
+        segments.push({ text: match[0], asset: byName.get(match[1]) });
+        lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < text.length) {
+        segments.push({ text: text.slice(lastIndex) });
+    }
+    return segments;
+}
+
 export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextareaProps>(function MentionTextarea(
-    { value, onChange, assets, onMentionAsset, onPasteFiles, onSubmitShortcut, placeholder, className },
+    { value, onChange, assets, boundAssetIds, onMentionAsset, onPasteFiles, onSubmitShortcut, placeholder, className },
     ref,
 ) {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const backdropRef = useRef<HTMLDivElement>(null);
     const [range, setRange] = useState<MentionRange | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
+
+    const boundSet = useMemo(() => (boundAssetIds ? new Set(boundAssetIds) : null), [boundAssetIds]);
+    const segments = useMemo(() => splitMentionSegments(value, assets), [assets, value]);
 
     const candidates = useMemo(() => {
         if (!range) return [];
@@ -68,6 +123,12 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
     useEffect(() => {
         setActiveIndex(0);
     }, [range?.query, candidates.length]);
+
+    const syncScroll = (event: UIEvent<HTMLTextAreaElement>) => {
+        if (!backdropRef.current) return;
+        backdropRef.current.scrollTop = event.currentTarget.scrollTop;
+        backdropRef.current.scrollLeft = event.currentTarget.scrollLeft;
+    };
 
     const syncRange = (nextText: string, caret: number) => {
         setRange(findMentionRange(nextText, caret));
@@ -155,13 +216,51 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
         }
     };
 
+    const sharedBoxClass = cn(
+        "thin-scrollbar h-full w-full overflow-y-auto whitespace-pre-wrap break-words border-0 px-3 py-2 text-[11.5px] leading-[1.55]",
+        className,
+    );
+
     return (
         <div className="relative flex min-h-0 flex-1 flex-col">
-            {/* 固定高度容器内滑动预览，保证底部核心按钮始终在第一视野内 */}
+            {/* 镜像高亮层：与 textarea 像素级同步排版，给命中的 @角色/场景/道具 套上彩色方框 */}
+            <div
+                ref={backdropRef}
+                aria-hidden="true"
+                className={cn(
+                    sharedBoxClass,
+                    "pointer-events-none absolute inset-0 text-foreground [&::-webkit-scrollbar-thumb]:bg-transparent [&::-webkit-scrollbar-track]:bg-transparent",
+                )}
+            >
+                {value ? (
+                    <>
+                        {segments.map((seg, idx) => {
+                            if (!seg.asset) return <span key={idx}>{seg.text}</span>;
+                            const style = KIND_STYLE[seg.asset.kind];
+                            const isBound = !boundSet || boundSet.has(seg.asset.id);
+                            return (
+                                <span
+                                    key={idx}
+                                    className={isBound ? style.chipBound : style.chipUnbound}
+                                    style={{ WebkitBoxDecorationBreak: "clone", boxDecorationBreak: "clone" }}
+                                >
+                                    {seg.text}
+                                </span>
+                            );
+                        })}
+                        {value.endsWith("\n") ? "\u200b" : null}
+                    </>
+                ) : placeholder ? (
+                    <span className="text-muted-foreground/60">{placeholder}</span>
+                ) : null}
+            </div>
+
+            {/* 原生 textarea：透明文字透出底层方框高亮，100% 保留原生中文输入法、光标、撤销与复制粘贴 */}
             <textarea
                 ref={textareaRef}
                 value={value}
-                placeholder={placeholder}
+                spellCheck={false}
+                onScroll={syncScroll}
                 onChange={(event) => {
                     const nextText = event.target.value;
                     onChange(nextText);
@@ -181,20 +280,19 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
                     onPasteFiles(imageFiles);
                 }}
                 onBlur={() => {
-                    extractMentionedAssetIds(value, assets).forEach(onMentionAsset);
                     window.setTimeout(() => setRange(null), 160);
                 }}
                 className={cn(
-                    "thin-scrollbar h-full w-full flex-1 resize-none overflow-y-auto border-0 bg-transparent px-5 py-4 text-[15px] leading-[1.8] text-foreground outline-none placeholder:text-muted-foreground/70",
-                    className,
+                    sharedBoxClass,
+                    "relative z-10 flex-1 resize-none bg-transparent text-transparent caret-foreground outline-none selection:bg-teal-500/25 [-webkit-text-fill-color:transparent]",
                 )}
             />
 
             {range ? (
-                <div className="absolute left-5 top-12 z-30 w-72 overflow-hidden rounded-xl border border-border bg-popover p-1.5 shadow-xl">
-                    <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-muted-foreground">选择角色 / 场景 / 道具（回车插入）</div>
+                <div className="absolute left-3 top-9 z-30 w-60 overflow-hidden rounded-lg border border-border bg-popover p-1 shadow-xl">
+                    <div className="px-2 py-0.5 text-[10px] font-medium text-muted-foreground">选择角色 / 场景 / 道具（回车插入）</div>
                     {candidates.length ? (
-                        <div className="thin-scroll max-h-56 overflow-y-auto">
+                        <div className="thin-scroll max-h-48 overflow-y-auto">
                             {candidates.map((asset, index) => {
                                 const style = KIND_STYLE[asset.kind];
                                 return (
@@ -207,26 +305,26 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
                                         }}
                                         onMouseEnter={() => setActiveIndex(index)}
                                         className={cn(
-                                            "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition",
+                                            "flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] transition",
                                             index === activeIndex ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-muted",
                                         )}
                                     >
-                                        <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border/70 bg-muted">
+                                        <span className="flex size-5 shrink-0 items-center justify-center overflow-hidden rounded border border-border/70 bg-muted">
                                             {asset.imageUrl ? (
                                                 <img src={asset.imageUrl} alt={asset.name} className="h-full w-full object-cover" />
                                             ) : (
-                                                <ImageIcon className="size-3.5 text-muted-foreground/70" />
+                                                <ImageIcon className="size-3 text-muted-foreground/70" />
                                             )}
                                         </span>
                                         <span className="min-w-0 flex-1 truncate font-medium">@{asset.name}</span>
-                                        <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[10px]", style.badge)}>{style.label}</span>
+                                        <span className={cn("shrink-0 rounded px-1 py-0.5 text-[9.5px]", style.badge)}>{style.label}</span>
                                     </button>
                                 );
                             })}
                         </div>
                     ) : (
-                        <div className="px-2.5 py-3 text-center text-xs text-muted-foreground">
-                            {assets.length ? "没有匹配的设定，请换个关键词" : "请先在「02 角色定妆」添加设定"}
+                        <div className="px-2 py-2.5 text-center text-[11px] text-muted-foreground">
+                            {assets.length ? "没有匹配的设定，请换个关键词" : "请先在「角·场景图库」添加设定"}
                         </div>
                     )}
                 </div>

@@ -18,7 +18,6 @@ export enum CanvasNodeType {
     Group = "group",
 }
 
-// Node types are open strings: built-ins use CanvasNodeType and plugins use "<pluginId>:<name>".
 export type CanvasNodeTypeId = CanvasNodeType | (string & {});
 
 export type CanvasNodeStatus = "idle" | "success" | "loading" | "error";
@@ -90,7 +89,6 @@ export type CanvasNodeMetadata = {
     imageTaskId?: string;
     videoTaskProvider?: "openai" | "gemini" | "newtake";
     groupId?: string;
-    interactive?: boolean; // Plugin node interaction/move state; see CanvasNodeDefinition.interactionToggle.
 };
 
 export type CanvasNodeData = {

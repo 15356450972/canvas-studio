@@ -34,10 +34,10 @@ export function isOiioiiMediaUrl(value?: string) {
     }
 }
 
-// uguu 垫图链接约 3 小时过期，不能当稳定地址复用，用时重新上传。
-function isUguuUrl(url: string) {
+// 临时图床链接会过期（uguu 约 3 小时、tempfile 24 小时），不能当稳定地址长期复用。
+function isTemporaryUploadHost(url: string) {
     try {
-        return /(^|\.)uguu\.se$/i.test(new URL(url).hostname);
+        return /(^|\.)(uguu\.se|tempfile\.org)$/i.test(new URL(url).hostname);
     } catch {
         return false;
     }
@@ -45,7 +45,7 @@ function isUguuUrl(url: string) {
 
 export function isStablePublicUrl(value?: string) {
     const url = isPublicHttpUrl(value);
-    return url && !isEphemeralMediaUrl(url) && !isOiioiiMediaUrl(url) && !isUguuUrl(url) ? url : "";
+    return url && !isEphemeralMediaUrl(url) && !isOiioiiMediaUrl(url) && !isTemporaryUploadHost(url) ? url : "";
 }
 
 export function sameOriginMediaUrl(value: string) {

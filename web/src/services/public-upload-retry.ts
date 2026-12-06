@@ -2,10 +2,13 @@ const DEFAULT_RETRIES = 2;
 const DEFAULT_DELAY_MS = 400;
 
 export function isRetryablePublicUploadError(error: unknown) {
-    const candidate = error as { code?: unknown; response?: { status?: unknown }; message?: unknown } | null;
+    const candidate = error as { code?: unknown; response?: { status?: unknown }; message?: unknown; name?: unknown } | null;
+    if (candidate?.name === "AbortError") return false;
     const status = Number(candidate?.response?.status ?? candidate?.code);
     if (status >= 500 && status <= 599) return true;
-    return /\b(server error|bad gateway|service unavailable|gateway timeout)\b/i.test(String(candidate?.message || error));
+    const code = String(candidate?.code || "");
+    if (code === "ERR_NETWORK" || code === "ECONNABORTED" || code === "ETIMEDOUT") return true;
+    return /\b(server error|bad gateway|service unavailable|gateway timeout|network error|failed to fetch|timeout|load failed)\b|超时|网络/i.test(String(candidate?.message || error));
 }
 
 export async function retryPublicUpload<T>(

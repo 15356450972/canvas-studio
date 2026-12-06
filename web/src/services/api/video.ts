@@ -49,18 +49,39 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
     return waitForVideoGenerationTask(config, await createVideoGenerationTask(config, prompt, references, options), options);
 }
 
+const MAX_CONSECUTIVE_POLL_ERRORS = 5;
+const FAST_POLL_INTERVAL_MS = 2500;
+const SLOW_POLL_INTERVAL_MS = 5000;
+const FAST_POLL_ATTEMPTS = 72; // 前 3 分钟每 2.5s 轮询一次，之后每 5s 一次
+
+function isAbortError(error: unknown, signal?: AbortSignal) {
+    return Boolean(signal?.aborted || axios.isCancel(error) || (error instanceof DOMException && error.name === "AbortError"));
+}
+
+function isFatalPollError(error: unknown) {
+    const status = Number((error as { status?: unknown; response?: { status?: unknown } } | null)?.status ?? (error as { response?: { status?: unknown } } | null)?.response?.status);
+    if (status === 401 || status === 403 || status === 404) return true;
+    const msg = error instanceof Error ? error.message : String(error || "");
+    return msg === apiText("authenticationFailed") || msg === apiText("baseUrlRequired") || msg === apiText("apiKeyRequired") || msg === apiText("videoModelRequired");
+}
+
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
-    // Newtake 出片台内部自己重试换号，画布这边不设超时，一直等到完成或失败。
-    const unlimited = task.provider === "newtake";
-    for (let attempt = 0; unlimited || attempt < 120; attempt += 1) {
+    // 视频生成不设总超时，一直轮询到云端明确返回完成/失败，或用户主动取消。
+    let consecutiveErrors = 0;
+    for (let attempt = 0; ; attempt += 1) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const state = await pollVideoGenerationTask(config, task, options);
-        if (state.status === "completed") return state.result;
-        if (state.status === "failed") throw videoTaskFailed(state.error);
-        if (!unlimited && attempt === 119) throw new Error(apiText("videoTimeout", { provider: "" }));
-        await delay(2500, options?.signal);
+        try {
+            const state = await pollVideoGenerationTask(config, task, options);
+            consecutiveErrors = 0;
+            if (state.status === "completed") return state.result;
+            if (state.status === "failed") throw videoTaskFailed(state.error);
+        } catch (error) {
+            if (isAbortError(error, options?.signal) || isVideoTaskFailed(error) || isFatalPollError(error)) throw error;
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS) throw error;
+        }
+        await delay(attempt < FAST_POLL_ATTEMPTS ? FAST_POLL_INTERVAL_MS : SLOW_POLL_INTERVAL_MS, options?.signal);
     }
-    throw new Error(apiText("videoTimeout", { provider: "" }));
 }
 
 export function isVideoTaskFailed(error: unknown) {
@@ -240,7 +261,8 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         if (video.status === "failed" || video.status === "cancelled") return { status: "failed", error: readApiErrorMessage(video.error) || apiText("videoGenerationFailed") };
         return { status: "pending" };
     } catch (error) {
-        throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
+        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+        throw Object.assign(new Error(readAxiosError(error, apiText("videoTaskQueryFailed"))), status ? { status } : {});
     }
 }
 
@@ -297,7 +319,8 @@ async function pollGeminiVideoTask(config: AiConfig, task: VideoGenerationTask, 
         const url = uri.includes("key=") ? uri : `${uri}${uri.includes("?") ? "&" : "?"}key=${config.apiKey}`;
         return { status: "completed", result: await videoResultFromUrl(url, options) };
     } catch (error) {
-        throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
+        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+        throw Object.assign(new Error(readAxiosError(error, apiText("videoTaskQueryFailed"))), status ? { status } : {});
     }
 }
 
