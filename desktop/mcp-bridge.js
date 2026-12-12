@@ -1,9 +1,9 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 
 export const BRIDGE_FILE_PATH = join(homedir(), ".miaowu-drama", "mcp-bridge.json");
 
@@ -102,7 +102,25 @@ export async function startMcpBridge({ ensureWindow, log }) {
             try {
                 const { method, params } = await readJsonBody(request);
                 if (!method || typeof method !== "string") return send(400, { ok: false, error: "缺少 method 参数" });
-                const result = await dispatchToRenderer(method, params);
+                let nextParams = params && typeof params === "object" ? { ...params } : {};
+                if (method === "video_reverse_save_result" && typeof nextParams.localFilePath === "string" && nextParams.localFilePath.trim()) {
+                    const sourcePath = nextParams.localFilePath.trim();
+                    const info = await stat(sourcePath).catch(() => null);
+                    if (!info?.isFile()) return send(400, { ok: false, error: `本地视频文件不存在：${sourcePath}` });
+                    const dir = join(app.getPath("userData"), "video-reverse");
+                    await mkdir(dir, { recursive: true });
+                    const ext = extname(sourcePath).replace(/[^a-zA-Z0-9.]/g, "") || ".mp4";
+                    const cacheFileName = `mcp-${Date.now()}-${randomBytes(4).toString("hex")}${ext}`;
+                    const cachedPath = join(dir, cacheFileName);
+                    await copyFile(sourcePath, cachedPath);
+                    nextParams = {
+                        ...nextParams,
+                        cacheFileName,
+                        cachedFilePath: cachedPath,
+                        fileName: nextParams.fileName || basename(sourcePath),
+                    };
+                }
+                const result = await dispatchToRenderer(method, nextParams);
                 return send(200, { ok: true, result });
             } catch (error) {
                 return send(500, { ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -130,6 +148,33 @@ export async function startMcpBridge({ ensureWindow, log }) {
             if (raw?.pid === process.pid) await unlink(bridgePath);
         } catch {}
     };
+    const getStatus = () => ({ running: server.listening, windowReady: readyWebContents.size > 0, port });
     app.on("will-quit", () => void cleanup());
-    return { port, cleanup };
+    return { port, cleanup, getStatus };
+}
+
+/** 返回本机 MCP 状态与免源码启动配置（绝不暴露明文 Token）。 */
+export async function handleMcpInfo(getStatus) {
+    const status = getStatus ? getStatus() : { running: false, windowReady: false, port: 0 };
+    const packaged = app.isPackaged;
+    const serverPath = packaged ? join(process.resourcesPath, "mcp", "mcp-server.cjs") : join(import.meta.dirname, "mcp-server.js");
+    const [serverExists, bridgeFileExists] = await Promise.all([
+        stat(serverPath).then((info) => info.isFile(), () => false),
+        stat(BRIDGE_FILE_PATH).then((info) => info.isFile(), () => false),
+    ]);
+    return Response.json({
+        serverName: "miaowu-drama",
+        running: status.running,
+        windowReady: status.windowReady,
+        port: status.port,
+        packaged,
+        platform: process.platform,
+        bridgeFile: BRIDGE_FILE_PATH,
+        bridgeFileExists,
+        serverPath,
+        serverExists,
+        command: process.execPath,
+        args: [serverPath],
+        env: { ELECTRON_RUN_AS_NODE: "1" },
+    });
 }

@@ -22,6 +22,7 @@ import {
     Pencil,
     PlayCircle,
     Plus,
+    ScanSearch,
     Settings2,
     SlidersHorizontal,
     Sparkles,
@@ -1110,9 +1111,18 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                             我的漫剧项目
                             <span className="ml-2 text-sm font-normal text-muted-foreground">({projects.length})</span>
                         </h1>
-                        <Button type="primary" className="!h-9 !rounded-lg !px-4" icon={<Plus className="size-4" />} onClick={openCreateModal}>
-                            新建漫剧项目
-                        </Button>
+                        <div className="flex items-center gap-2">
+                            <Button
+                                className="!h-9 !rounded-lg !px-4"
+                                icon={<ScanSearch className="size-4" />}
+                                onClick={() => navigate("/video-reverse")}
+                            >
+                                从视频反推
+                            </Button>
+                            <Button type="primary" className="!h-9 !rounded-lg !px-4" icon={<Plus className="size-4" />} onClick={openCreateModal}>
+                                新建漫剧项目
+                            </Button>
+                        </div>
                     </header>
 
                     {projects.length ? (
@@ -1189,9 +1199,18 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                     ) : (
                         <section className="flex min-h-[320px] flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card/40 text-center">
                             <p className="text-sm text-muted-foreground">还没有漫剧项目</p>
-                            <Button type="primary" className="mt-4 !h-9 !rounded-lg !px-5" icon={<Plus className="size-4" />} onClick={openCreateModal}>
-                                新建漫剧项目
-                            </Button>
+                            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                                <Button
+                                    className="!h-9 !rounded-lg !px-4"
+                                    icon={<ScanSearch className="size-4" />}
+                                    onClick={() => navigate("/video-reverse")}
+                                >
+                                    从视频反推
+                                </Button>
+                                <Button type="primary" className="!h-9 !rounded-lg !px-5" icon={<Plus className="size-4" />} onClick={openCreateModal}>
+                                    新建漫剧项目
+                                </Button>
+                            </div>
                         </section>
                     )}
                 </div>
@@ -1795,6 +1814,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                                         episodeCode={episodeCode}
                                         projectTitle={project.title}
                                         aspectRatioHint={project.videoSize || project.aspectRatio}
+                                        episodeSourceVideo={activeEpisode?.sourceVideo}
                                         shots={project.shots}
                                         shot={activeShot}
                                         shotIndex={activeShotIndex}

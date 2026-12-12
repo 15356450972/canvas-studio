@@ -389,6 +389,7 @@ export default {
         image: "生图工作台",
         video: "视频创作台",
         "comic-drama": "漫剧创作",
+        "video-reverse": "视频反推",
         prompts: "提示词库",
         assets: "素材库",
         config: "设置",

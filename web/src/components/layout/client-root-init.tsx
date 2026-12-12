@@ -33,7 +33,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         else message.error(t("config.importedChannelBaseUrlInvalid"));
     }, [importChannelCredentials, message, openConfigDialog, t]);
 
-    useEffect(() => attachDesktopMcpBridge(), []);
+    useEffect(() => attachDesktopMcpBridge(), [attachDesktopMcpBridge]);
 
     return <>{children}</>;
 }

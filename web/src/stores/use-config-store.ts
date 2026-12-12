@@ -83,7 +83,7 @@ export type PublicUploadConfig = {
     fallbackToFree: boolean;
 };
 
-export type ConfigTabKey = "channels" | "local-proxy" | "public-upload" | "preferences" | "prompt-sources" | "webdav" | "local-storage";
+export type ConfigTabKey = "channels" | "local-proxy" | "public-upload" | "mcp" | "preferences" | "prompt-sources" | "webdav" | "local-storage";
 
 export type ChannelCredentialsImportResult = {
     status: "created" | "updated" | "missing-base-url" | "invalid-base-url";

@@ -63,8 +63,8 @@ function registerRpcTool(name, description, inputSchema, method = name) {
 // ===== 应用状态与导航 =====
 registerRpcTool("app_status", "查看「喵呜漫剧」桌面应用连接状态、当前页面路由、激活的漫剧项目与画布数量以及当前模型摘要。", {});
 
-registerRpcTool("app_navigate", "切换桌面应用当前展示的页面路由，例如 /、/comic-drama/<id>、/canvas、/canvas/<id>。", {
-    path: z.string().describe("以 / 开头的目标路径，例如 /comic-drama/abc123 或 /canvas"),
+registerRpcTool("app_navigate", "切换桌面应用当前展示的页面路由，例如 /、/comic-drama/<id>、/video-reverse、/canvas、/canvas/<id>。", {
+    path: z.string().describe("以 / 开头的目标路径，例如 /comic-drama/abc123、/video-reverse 或 /canvas"),
 });
 
 // ===== 喵呜漫剧工作台 =====
@@ -202,6 +202,104 @@ registerRpcTool("canvas_apply_ops", "对指定画布批量执行节点与连线�
         )
         .min(1)
         .describe("画布操作指令数组"),
+});
+
+// ===== 视频反推拉片（多集短剧 + 旧→新资产替换） =====
+registerRpcTool("video_reverse_list", "列出「视频反推」中的所有短剧反推项目及其分集清单（含各集 id、集数、状态、镜头数与本机视频路径 localFilePath，可直接用 read_file 查看视频）。", {});
+
+registerRpcTool("video_reverse_get", "读取指定（或当前激活）短剧反推项目的完整信息，包括全剧共享角色/场景/道具表（用于多集命名一致）以及指定分集的 localFilePath 和镜头列表。", {
+    projectId: z.string().optional().describe("短剧反推项目 ID；省略时读取当前激活或最新项目"),
+    episodeId: z.string().optional().describe("分集 ID；省略时读取当前激活分集"),
+    episodeNumber: z.number().int().positive().optional().describe("分集序号（1 开始）；省略时读取当前激活分集"),
+});
+
+registerRpcTool("video_reverse_save_result", "将反重力/外部 AI 分析完成的逐镜拉片与角色/场景/道具结果写入「喵呜漫剧」视频反推工作台并自动展示（含自动抓取每镜封面与资产原片参考图）。支持写入已有项目指定分集，或传 localFilePath 自动新建短剧项目/追加分集。", {
+    projectId: z.string().optional().describe("已有短剧反推项目 ID；省略且未传 localFilePath 时写入当前激活项目"),
+    episodeId: z.string().optional().describe("已有分集 ID"),
+    episodeNumber: z.number().int().positive().optional().describe("目标分集序号（1 开始）"),
+    localFilePath: z.string().optional().describe("本机视频绝对路径（当直接反推本机视频时传入，桌面端会自动载入该视频新建项目或追加分集）"),
+    title: z.string().optional().describe("短剧项目标题"),
+    episodeTitle: z.string().optional().describe("分集标题，如 第 1 集"),
+    genre: z.string().optional().describe("题材类型，如 古风短剧、乡村悬疑、现代都市"),
+    visualStyle: z.string().optional().describe("全片视觉画风与影调概括"),
+    synopsis: z.string().optional().describe("1-3 句本集或全剧剧情概览"),
+    script: z.string().optional().describe("反推或改写后的完整可编辑中文拍摄剧本正文（可不传 shots 单独写入剧本）"),
+    assets: z
+        .array(
+            z.object({
+                kind: z.enum(["character", "scene", "prop"]).optional().describe("character 角色 / scene 场景 / prop 道具"),
+                name: z.string().describe("名称（多集同角色/场景请沿用一致名称）"),
+                description: z.string().optional().describe("外观或环境特征描述"),
+                voiceDescription: z.string().optional().describe("仅角色填写：音色与说话风格描述"),
+                prompt: z.string().optional().describe("设定图提示词"),
+            }),
+        )
+        .optional()
+        .describe("提取的核心人物/场景/道具资产列表（会自动合并去重到全剧共享资产库）"),
+    shots: z
+        .array(
+            z.object({
+                sequence: z.number().int().positive().optional().describe("镜头序号"),
+                startTime: z.string().describe("开始时间，格式 HH:MM:SS.mmm，例如 00:00:00.000"),
+                endTime: z.string().describe("结束时间，格式 HH:MM:SS.mmm，例如 00:00:02.040"),
+                visualSummary: z.string().describe("镜头画面详细描述"),
+                scene: z.string().optional().describe("具体场景地点"),
+                characters: z.array(z.string()).optional().describe("出场角色名列表"),
+                dialogue: z.string().optional().describe("台词对白（含说话人与画外音标注；无则填“无”）"),
+                shotSize: z.string().optional().describe("景别，如 特写/近景/中景/全景/远景"),
+                composition: z.string().optional().describe("构图描述"),
+                cameraAngle: z.string().optional().describe("镜头类型与机位"),
+                cameraMovement: z.string().optional().describe("运镜方法，如 固定/推进/拉远/摇镜"),
+                focalAndDepth: z.string().optional().describe("焦距与景深"),
+                lightingAndColor: z.string().optional().describe("光影与色调"),
+                editing: z.string().optional().describe("剪辑方式与字幕/文字说明"),
+                soundAndMusic: z.string().optional().describe("音乐与音效"),
+                storyboardFunction: z.string().optional().describe("分镜功能"),
+                narrativeFunction: z.string().optional().describe("镜头叙事功能"),
+                imagePrompt: z.string().optional().describe("可直接用于 AI 生图的中文提示词（不含字幕）"),
+                videoPrompt: z.string().optional().describe("可直接用于 AI 生视频的中文完整分镜提示词（不含字幕）"),
+            }),
+        )
+        .optional()
+        .describe("逐镜头拉片分析数组（仅反推剧本或只更新商业级分镜时可省略）"),
+    storyboardShots: z
+        .array(
+            z.object({
+                title: z.string().optional().describe("片段标题"),
+                durationSeconds: z.string().optional().describe("时长秒数，如 15"),
+                videoPrompt: z.string().describe("完整商业级 ≤15s 分镜提示词（含高清防脏头、@角色锚点与时间轴硬切）"),
+                assetNames: z.array(z.string()).optional().describe("本段引用的角色/场景/道具名称"),
+                startSeconds: z.number().optional().describe("对照原片起始秒数"),
+                endSeconds: z.number().optional().describe("对照原片结束秒数"),
+            }),
+        )
+        .optional()
+        .describe("直接写入第 4 步「分镜出片」的 ≤15s 商业级分镜数组"),
+    replaceAssets: z.boolean().optional().describe("为 true 时先清空旧资产库再用传入的 assets 完整重建，默认 false（合并）"),
+    open: z.boolean().optional().describe("写入后是否立即跳转到 /video-reverse/<projectId> 展示，默认 true"),
+});
+
+registerRpcTool("video_reverse_upsert_assets", "批量新增或更新视频反推项目的角色/场景/道具设定与替换描述词（targetName/targetPrompt/voiceDescription），可选立即触发 AI 重新生图。", {
+    projectId: z.string().optional().describe("短剧反推项目 ID；省略时使用当前激活项目"),
+    assets: z
+        .array(
+            z.object({
+                id: z.string().optional().describe("已有资产 ID（省略时按名称匹配）"),
+                kind: z.enum(["character", "scene", "prop"]).optional().describe("character 角色 / scene 场景 / prop 道具"),
+                name: z.string().optional().describe("原片资产名称"),
+                description: z.string().optional().describe("外观或环境特征摘要"),
+                voiceDescription: z.string().optional().describe("角色音色描述"),
+                prompt: z.string().optional().describe("原默认设定图提示词"),
+                targetName: z.string().optional().describe("替换后的新名称（联动后续分镜 @名称）"),
+                targetPrompt: z.string().optional().describe("定制新形象生图描述词"),
+            }),
+        )
+        .min(1)
+        .describe("要更新或新增的资产列表"),
+    generate: z.boolean().optional().describe("更新后是否立即为这些资产触发 AI 生成新图，默认 false"),
+    useSourceReference: z.boolean().optional().describe("生图时是否参考左侧原片旧图（图生图），默认 false"),
+    model: z.string().optional().describe("指定生图模型 ID；省略时沿用项目或全局默认生图模型"),
+    size: z.string().optional().describe("画面比例，如 1:1、3:4、16:9；省略时角色/道具沿用项目默认，场景默认 16:9"),
 });
 
 const transport = new StdioServerTransport();

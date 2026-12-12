@@ -8,6 +8,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { ChannelEditorDrawer } from "@/components/layout/channel-editor-drawer";
 import { ConfigLocalProxy } from "@/components/layout/config-local-proxy";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
+import { ConfigMcpConnect } from "@/components/layout/config-mcp-connect";
 import { ConfigPublicUpload } from "@/components/layout/config-public-upload";
 import type { AppLocale } from "@/i18n";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
@@ -234,6 +235,11 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                         key: "public-upload",
                         label: "图床上传",
                         children: <ConfigPublicUpload />,
+                    },
+                    {
+                        key: "mcp",
+                        label: "MCP 连接",
+                        children: <ConfigMcpConnect active={activeTab === "mcp"} />,
                     },
                     {
                         key: "preferences",

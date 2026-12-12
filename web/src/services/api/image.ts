@@ -800,25 +800,34 @@ function isMiaowuImageEndpoint(config: Pick<AiConfig, "baseUrl">) {
     return isBuiltInChannel({ id: "", builtIn: false, baseUrl: config.baseUrl });
 }
 
-function miaowuImageRatio(size: string) {
+function targetAspectRatio(size: string) {
     const value = size.trim();
-    if (!value || value.toLowerCase() === "auto") return "1:1";
-    if (MIAOWU_IMAGE_RATIOS.includes(value)) return value;
+    if (!value || value.toLowerCase() === "auto") return null;
     const dimensions = parseImageDimensions(value);
-    if (dimensions) return closestMiaowuImageRatio(dimensions.width / dimensions.height);
+    if (dimensions) return dimensions.width / dimensions.height;
     if (value.includes(":")) {
         const parsed = parseRatioValue(value);
-        return closestMiaowuImageRatio(parsed.width / parsed.height);
+        return parsed.width / parsed.height;
     }
-    return "1:1";
+    return null;
 }
 
-function closestMiaowuImageRatio(target: number) {
-    return MIAOWU_IMAGE_RATIOS.reduce((best, item) => {
+function closestMiaowuImageRatio(target: number, ratios: string[] = MIAOWU_IMAGE_RATIOS) {
+    return ratios.reduce((best, item) => {
         const [width, height] = item.split(":").map(Number);
         const [bestWidth, bestHeight] = best.split(":").map(Number);
         return Math.abs(width / height - target) < Math.abs(bestWidth / bestHeight - target) ? item : best;
     });
+}
+
+function pickDreamRatio(size: string, enums?: string[]) {
+    const target = targetAspectRatio(size);
+    if (target === null) return pickDreamEnum("1:1", enums);
+    const list = enums?.length ? enums : MIAOWU_IMAGE_RATIOS;
+    const trimmed = size.trim();
+    if (list.includes(trimmed)) return trimmed;
+    const candidates = list.filter((item) => /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(item));
+    return candidates.length ? closestMiaowuImageRatio(target, candidates) : pickDreamEnum(closestMiaowuImageRatio(target), enums);
 }
 
 function miaowuImageResolution(quality: string, size: string) {
@@ -912,6 +921,18 @@ function pickDreamEnum(value: string, enums?: string[]) {
 }
 
 function miaowuDreamSize(quality: string, size: string, enums?: string[]) {
+    const dimensionEnums = (enums || []).filter((item) => parseImageDimensions(item));
+    if (dimensionEnums.length) {
+        const trimmed = size.trim();
+        if (enums?.includes(trimmed)) return trimmed;
+        const target = targetAspectRatio(trimmed);
+        if (target === null) return enums?.includes("auto") ? "auto" : dimensionEnums[0];
+        return dimensionEnums.reduce((best, item) => {
+            const cur = parseImageDimensions(item)!;
+            const prev = parseImageDimensions(best)!;
+            return Math.abs(cur.width / cur.height - target) < Math.abs(prev.width / prev.height - target) ? item : best;
+        });
+    }
     const wanted = miaowuImageResolution(quality, size);
     if (!enums?.length || enums.includes(wanted)) return pickDreamEnum(wanted, enums);
     const order = ["4K", "2K", "1080p", "720p"];
@@ -954,7 +975,8 @@ function buildMiaowuDreamParams(schema: DreamRequestSchema, config: AiConfig, pr
     const params: Record<string, unknown> = {};
     if (properties.prompt || !Object.keys(properties).length) params.prompt = withSystemPrompt(config, prompt);
     if (properties.size) params.size = miaowuDreamSize(config.quality, config.size, properties.size.enum);
-    if (properties.ratio) params.ratio = pickDreamEnum(miaowuImageRatio(config.size), properties.ratio.enum);
+    if (properties.ratio) params.ratio = pickDreamRatio(config.size, properties.ratio.enum);
+    if (properties.aspect_ratio) params.aspect_ratio = pickDreamRatio(config.size, properties.aspect_ratio.enum);
     const mode = miaowuDreamMode(schema, imageUrls.length > 0);
     if (mode && properties.mode) params.mode = mode;
     if (imageUrls.length && properties.image_urls) params.image_urls = imageUrls;

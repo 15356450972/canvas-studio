@@ -8,12 +8,13 @@
     "main": "main.js",
     "scripts": {
         "build:web": "npm --prefix ../web run build",
+        "build:mcp": "node ./build-mcp.mjs",
         "start": "electron .",
         "start:detached": "./run-detached.sh",
         "dev": "npm run build:web && electron .",
         "dev:hot": "electron . --dev",
-        "pack": "npm run build:web && electron-builder --dir",
-        "dist": "npm run build:web && electron-builder"
+        "pack": "npm run build:web && npm run build:mcp && electron-builder --dir",
+        "dist": "npm run build:web && npm run build:mcp && electron-builder"
     },
     "devDependencies": {
         "electron": "44.6.0",
@@ -32,6 +33,10 @@
             {
                 "from": "../web/dist",
                 "to": "web"
+            },
+            {
+                "from": "mcp-dist/mcp-server.cjs",
+                "to": "mcp/mcp-server.cjs"
             }
         ],
         "mac": {

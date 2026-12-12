@@ -5,6 +5,7 @@ import {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    Columns2,
     Download,
     GripVertical,
     Layers,
@@ -20,14 +21,15 @@ import {
     Volume2,
     VolumeX,
 } from "lucide-react";
-import { Popover, Tooltip } from "antd";
+import { Modal, Popover, Tooltip } from "antd";
 import { saveAs } from "file-saver";
 
 import { cn } from "@/lib/utils";
 import { safeFileName } from "@/lib/canvas/canvas-export";
 import { inferVideoRatio } from "@/lib/media-size";
+import { fetchableMediaUrl } from "@/lib/media-url";
 import { canDragToDesktop, dragMediaOut, prepareDragOut } from "@/services/desktop-drag";
-import type { ComicDramaShot, ComicDramaVideoMedia } from "@/stores/use-comic-drama-store";
+import type { ComicDramaShot, ComicDramaSourceVideoRef, ComicDramaVideoMedia } from "@/stores/use-comic-drama-store";
 
 type PlayMode = "single" | "sequence";
 
@@ -35,6 +37,7 @@ type StudioVideoStageProps = {
     episodeCode: string;
     projectTitle: string;
     aspectRatioHint?: string;
+    episodeSourceVideo?: ComicDramaSourceVideoRef;
     shots: ComicDramaShot[];
     shot: ComicDramaShot | null;
     shotIndex: number;
@@ -61,6 +64,7 @@ export function StudioVideoStage({
     episodeCode,
     projectTitle,
     aspectRatioHint,
+    episodeSourceVideo,
     shots,
     shot,
     shotIndex,
@@ -73,15 +77,23 @@ export function StudioVideoStage({
     onOpenLightbox,
 }: StudioVideoStageProps) {
     const videoRef = useRef<HTMLVideoElement>(null);
+    const sourceVideoRef = useRef<HTMLVideoElement>(null);
+    const modalGenVideoRef = useRef<HTMLVideoElement>(null);
+    const modalSrcVideoRef = useRef<HTMLVideoElement>(null);
     const stageRef = useRef<HTMLDivElement>(null);
     const autoPlayNextRef = useRef(false);
     const pendingSeekRef = useRef<number | null>(null);
     const togglePlayRef = useRef<() => void>(() => {});
     const [playMode, setPlayMode] = useState<PlayMode>("single");
     const [versionsOpen, setVersionsOpen] = useState(false);
+    const [compareOpen, setCompareOpen] = useState(false);
+    const [compareModalOpen, setCompareModalOpen] = useState(false);
+    const [compareModalPlaying, setCompareModalPlaying] = useState(false);
+    const [sourceMuted, setSourceMuted] = useState(true);
     const [playing, setPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [duration, setDuration] = useState(0);
+    const [sourceDuration, setSourceDuration] = useState(0);
     const [muted, setMuted] = useState(false);
     const [loop, setLoop] = useState(true);
     const [rateIndex, setRateIndex] = useState(1);
@@ -93,6 +105,24 @@ export function StudioVideoStage({
     const videoUrl = shot?.video?.url || "";
     const showVideo = Boolean(videoUrl);
     const isGeneratingVideo = shot?.videoStatus === "loading";
+
+    const effectiveSourceVideo = useMemo<ComicDramaSourceVideoRef | null>(() => {
+        if (shot?.sourceVideo?.url) return shot.sourceVideo;
+        if (episodeSourceVideo?.url) return episodeSourceVideo;
+        return null;
+    }, [episodeSourceVideo, shot?.sourceVideo]);
+    const sourceVideoUrl = effectiveSourceVideo?.url ? fetchableMediaUrl(effectiveSourceVideo.url) : "";
+    const hasSourceVideo = Boolean(sourceVideoUrl);
+    const sourceStart = Math.max(0, effectiveSourceVideo?.startSeconds ?? 0);
+    const sourceEnd =
+        effectiveSourceVideo?.endSeconds !== undefined && effectiveSourceVideo.endSeconds > sourceStart
+            ? effectiveSourceVideo.endSeconds
+            : undefined;
+    const sourceSegmentDuration = sourceEnd
+        ? Math.max(0.1, sourceEnd - sourceStart)
+        : Math.max(0, sourceDuration - sourceStart);
+    const isCompareActive = compareOpen && hasSourceVideo;
+    const isSourceOnlyMode = isCompareActive && !showVideo;
 
     const playableShots = useMemo(() => shots.filter((item) => Boolean(item.video?.url)), [shots]);
     const currentPlayableIndex = useMemo(
@@ -118,7 +148,7 @@ export function StudioVideoStage({
     const sequenceTotalDuration = sequenceSegments.length ? sequenceSegments[sequenceSegments.length - 1].end : 0;
     const currentSegment = currentPlayableIndex >= 0 ? sequenceSegments[currentPlayableIndex] : null;
     const isSequenceMode = playMode === "sequence";
-    const canPlay = showVideo || (isSequenceMode && playableShots.length > 0);
+    const canPlay = showVideo || isSourceOnlyMode || (isSequenceMode && playableShots.length > 0);
 
     const prevTarget = useMemo(() => {
         if (!isSequenceMode) return shotIndex > 0 ? shots[shotIndex - 1] : null;
@@ -150,14 +180,46 @@ export function StudioVideoStage({
         setCurrentTime(pendingSeekRef.current ?? 0);
         setDuration(0);
         if (!autoPlayNextRef.current) setPlaying(false);
-    }, [shot?.id, videoUrl]);
+        const srcEl = sourceVideoRef.current;
+        if (srcEl && hasSourceVideo) {
+            srcEl.pause();
+            if (srcEl.readyState >= 1) {
+                srcEl.currentTime = sourceStart;
+            }
+        }
+    }, [hasSourceVideo, shot?.id, sourceStart, videoUrl]);
+
+    useEffect(() => {
+        if (!hasSourceVideo && compareOpen) setCompareOpen(false);
+    }, [compareOpen, hasSourceVideo]);
 
     useEffect(() => {
         if (!desktopDrag || !showVideo || !videoUrl) return;
         prepareDragOut(videoUrl);
     }, [desktopDrag, showVideo, videoUrl]);
 
+    const syncSourceSeek = (localSeconds: number) => {
+        const srcEl = sourceVideoRef.current;
+        if (!srcEl || !isCompareActive) return;
+        const maxOffset = sourceSegmentDuration > 0 ? sourceSegmentDuration : localSeconds;
+        const target = sourceStart + Math.min(Math.max(0, localSeconds), maxOffset);
+        if (srcEl.readyState >= 1) srcEl.currentTime = target;
+    };
+
     const togglePlay = () => {
+        if (isSourceOnlyMode) {
+            const srcEl = sourceVideoRef.current;
+            if (!srcEl) return;
+            if (srcEl.paused) {
+                if (sourceEnd && srcEl.currentTime >= sourceEnd - 0.05) srcEl.currentTime = sourceStart;
+                else if (srcEl.currentTime < sourceStart) srcEl.currentTime = sourceStart;
+                srcEl.playbackRate = PLAYBACK_RATES[rateIndex];
+                void srcEl.play().catch(() => setPlaying(false));
+            } else {
+                srcEl.pause();
+            }
+            return;
+        }
         if (!showVideo) {
             if (!isSequenceMode || !playableShots.length) return;
             const nextAfterCurrent = shots.slice(Math.max(0, shotIndex + 1)).find((item) => Boolean(item.video?.url));
@@ -183,9 +245,15 @@ export function StudioVideoStage({
                 }
                 el.currentTime = 0;
             }
+            if (isCompareActive && sourceVideoRef.current) {
+                syncSourceSeek(el.currentTime);
+                sourceVideoRef.current.playbackRate = PLAYBACK_RATES[rateIndex];
+                void sourceVideoRef.current.play().catch(() => undefined);
+            }
             void el.play().catch(() => setPlaying(false));
         } else {
             el.pause();
+            sourceVideoRef.current?.pause();
         }
     };
     togglePlayRef.current = togglePlay;
@@ -237,18 +305,31 @@ export function StudioVideoStage({
     };
 
     const stepFrame = (deltaSeconds: number) => {
+        if (isSourceOnlyMode) {
+            const srcEl = sourceVideoRef.current;
+            if (!srcEl) return;
+            srcEl.pause();
+            const maxEnd = sourceEnd ?? (srcEl.duration || sourceStart);
+            const next = Math.max(sourceStart, Math.min(maxEnd, srcEl.currentTime + deltaSeconds));
+            srcEl.currentTime = next;
+            setCurrentTime(Math.max(0, next - sourceStart));
+            return;
+        }
         const el = videoRef.current;
         if (!el) return;
         el.pause();
+        sourceVideoRef.current?.pause();
         const next = Math.max(0, Math.min(el.duration || 0, el.currentTime + deltaSeconds));
         el.currentTime = next;
         setCurrentTime(next);
+        syncSourceSeek(next);
     };
 
     const cyclePlaybackRate = () => {
         const nextIdx = (rateIndex + 1) % PLAYBACK_RATES.length;
         setRateIndex(nextIdx);
         if (videoRef.current) videoRef.current.playbackRate = PLAYBACK_RATES[nextIdx];
+        if (sourceVideoRef.current) sourceVideoRef.current.playbackRate = PLAYBACK_RATES[nextIdx];
     };
 
     const toggleFullscreen = () => {
@@ -264,15 +345,28 @@ export function StudioVideoStage({
         saveAs(videoUrl, `${base}.mp4`);
     };
 
-    const singleDuration = duration || Number(shot?.durationSeconds || 6) || 6;
-    const displayTotalDuration = isSequenceMode ? sequenceTotalDuration : singleDuration;
-    const displayCurrentTime = isSequenceMode ? (currentSegment ? currentSegment.start + Math.min(currentTime, currentSegment.duration) : 0) : currentTime;
+    const singleDuration = isSourceOnlyMode
+        ? sourceSegmentDuration || Number(shot?.durationSeconds || 6) || 6
+        : duration || Number(shot?.durationSeconds || 6) || 6;
+    const displayTotalDuration = isSequenceMode && !isSourceOnlyMode ? sequenceTotalDuration : singleDuration;
+    const displayCurrentTime =
+        isSequenceMode && !isSourceOnlyMode
+            ? currentSegment
+                ? currentSegment.start + Math.min(currentTime, currentSegment.duration)
+                : 0
+            : currentTime;
     const progressPercent = displayTotalDuration > 0 ? Math.min(100, (displayCurrentTime / displayTotalDuration) * 100) : 0;
 
     const handleSeek = (nextValue: number) => {
+        if (isSourceOnlyMode) {
+            setCurrentTime(nextValue);
+            syncSourceSeek(nextValue);
+            return;
+        }
         if (!isSequenceMode) {
             setCurrentTime(nextValue);
             if (videoRef.current) videoRef.current.currentTime = nextValue;
+            syncSourceSeek(nextValue);
             return;
         }
         if (!sequenceSegments.length) return;
@@ -281,10 +375,35 @@ export function StudioVideoStage({
         if (seg.shot.id === shot?.id) {
             setCurrentTime(localTime);
             if (videoRef.current) videoRef.current.currentTime = localTime;
+            syncSourceSeek(localTime);
         } else {
             pendingSeekRef.current = localTime;
             autoPlayNextRef.current = playing;
             onSelectShot(seg.shot.id);
+        }
+    };
+
+    const toggleCompareModalPlay = () => {
+        const gen = modalGenVideoRef.current;
+        const src = modalSrcVideoRef.current;
+        if (!gen && !src) return;
+        const shouldPlay = (gen ? gen.paused : true) && (src ? src.paused : true);
+        if (shouldPlay) {
+            if (src) {
+                if (sourceEnd && src.currentTime >= sourceEnd - 0.05) src.currentTime = sourceStart;
+                else if (src.currentTime < sourceStart) src.currentTime = sourceStart;
+                src.playbackRate = PLAYBACK_RATES[rateIndex];
+                void src.play().catch(() => undefined);
+            }
+            if (gen) {
+                gen.playbackRate = PLAYBACK_RATES[rateIndex];
+                void gen.play().catch(() => undefined);
+            }
+            setCompareModalPlaying(true);
+        } else {
+            gen?.pause();
+            src?.pause();
+            setCompareModalPlaying(false);
         }
     };
 
@@ -452,9 +571,32 @@ export function StudioVideoStage({
                 </div>
 
                 <div className="flex items-center gap-0.5 text-muted-foreground">
-                    {shot && showVideo ? (
+                    {shot && hasSourceVideo ? (
+                        <Tooltip title={isCompareActive ? "退出原片对比" : "与对应原片片段同步对比"}>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    videoRef.current?.pause();
+                                    sourceVideoRef.current?.pause();
+                                    setPlaying(false);
+                                    setCompareOpen((prev) => !prev);
+                                }}
+                                className={cn(
+                                    "inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition",
+                                    isCompareActive
+                                        ? "bg-accent text-primary"
+                                        : "text-muted-foreground hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10",
+                                )}
+                            >
+                                <Columns2 className="size-3.5" />
+                                <span>{isCompareActive ? "退出对比" : "对比原片"}</span>
+                            </button>
+                        </Tooltip>
+                    ) : null}
+
+                    {shot && (showVideo || isCompareActive) ? (
                         <>
-                            {desktopDrag ? (
+                            {showVideo && desktopDrag ? (
                                 <Tooltip title="按住拖到剪映 / Finder">
                                     <span
                                         draggable
@@ -470,19 +612,31 @@ export function StudioVideoStage({
                                     </span>
                                 </Tooltip>
                             ) : null}
-                            <Tooltip title="下载当前视频">
+                            {showVideo ? (
+                                <Tooltip title="下载当前视频">
+                                    <button
+                                        type="button"
+                                        onClick={handleDownloadCurrent}
+                                        className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
+                                    >
+                                        <Download className="size-3.5" />
+                                    </button>
+                                </Tooltip>
+                            ) : null}
+                            <Tooltip title={isCompareActive ? "大屏左右并排对比" : "放大预览"}>
                                 <button
                                     type="button"
-                                    onClick={handleDownloadCurrent}
-                                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
-                                >
-                                    <Download className="size-3.5" />
-                                </button>
-                            </Tooltip>
-                            <Tooltip title="放大预览">
-                                <button
-                                    type="button"
-                                    onClick={() => onOpenLightbox("video", videoUrl, `${episodeCode}-视频${shot.sequence}`)}
+                                    onClick={() => {
+                                        if (isCompareActive) {
+                                            videoRef.current?.pause();
+                                            sourceVideoRef.current?.pause();
+                                            setPlaying(false);
+                                            setCompareModalPlaying(false);
+                                            setCompareModalOpen(true);
+                                        } else if (showVideo) {
+                                            onOpenLightbox("video", videoUrl, `${episodeCode}-视频${shot.sequence}`);
+                                        }
+                                    }}
                                     className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg transition hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
                                 >
                                     <Maximize2 className="size-3.5" />
@@ -496,90 +650,220 @@ export function StudioVideoStage({
             {/* 中央圆角预览画框 */}
             <div className="relative flex min-h-0 flex-1 items-center justify-center py-3">
                 {shot ? (
-                    <div
-                        className={cn(
-                            "relative flex items-center justify-center overflow-hidden rounded-xl transition",
-                            showVideo
-                                ? "h-full max-h-full w-full bg-[#0b1211]"
-                                : isPortrait
-                                  ? "h-full max-h-full aspect-[9/16] max-w-full bg-muted/45"
-                                  : "w-full max-h-full aspect-video bg-muted/45",
-                        )}
-                    >
-                        {showVideo ? (
-                            <video
-                                key={`${shot.id}:${videoUrl}`}
-                                ref={videoRef}
-                                src={videoUrl}
-                                loop={!isSequenceMode && loop}
-                                muted={muted}
-                                playsInline
-                                onClick={togglePlay}
-                                onPlay={() => setPlaying(true)}
-                                onPause={() => setPlaying(false)}
-                                onEnded={handleVideoEnded}
-                                onError={() => {
-                                    autoPlayNextRef.current = false;
-                                    pendingSeekRef.current = null;
-                                    setPlaying(false);
-                                }}
-                                onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
-                                onLoadedMetadata={(event) => {
-                                    const el = event.currentTarget;
-                                    setDuration(el.duration || 0);
-                                    el.playbackRate = PLAYBACK_RATES[rateIndex];
-                                    if (pendingSeekRef.current !== null) {
-                                        const seek = Math.max(0, Math.min(el.duration || pendingSeekRef.current, pendingSeekRef.current));
-                                        el.currentTime = seek;
-                                        setCurrentTime(seek);
-                                        pendingSeekRef.current = null;
-                                    }
-                                    if (autoPlayNextRef.current) {
-                                        autoPlayNextRef.current = false;
-                                        void el.play().catch(() => setPlaying(false));
-                                    }
-                                }}
-                                className="max-h-full max-w-full cursor-pointer object-contain"
-                            />
-                        ) : (
-                            <div className="flex flex-col items-center justify-center gap-2.5 px-5 text-center">
-                                <div className="flex size-10 items-center justify-center rounded-xl bg-foreground/8 text-muted-foreground">
-                                    <Play className="ml-0.5 size-4 fill-current opacity-65" />
-                                </div>
-                                <div className="text-xs font-medium text-muted-foreground">未生成内容</div>
-                                <div className="flex items-center gap-2 pt-0.5 text-xs">
+                    isCompareActive ? (
+                        <div
+                            className={cn(
+                                "grid h-full w-full gap-2",
+                                showVideo ? (isPortrait ? "grid-cols-2" : "grid-rows-2") : "grid-cols-1",
+                            )}
+                        >
+                            {/* 原片对照画面 */}
+                            <div className="relative flex min-h-0 items-center justify-center overflow-hidden rounded-xl bg-[#0b1211]">
+                                <video
+                                    key={`src:${shot.id}:${sourceVideoUrl}`}
+                                    ref={sourceVideoRef}
+                                    src={sourceVideoUrl}
+                                    muted={isSourceOnlyMode ? muted : sourceMuted}
+                                    playsInline
+                                    onClick={togglePlay}
+                                    onPlay={() => {
+                                        if (isSourceOnlyMode) setPlaying(true);
+                                    }}
+                                    onPause={() => {
+                                        if (isSourceOnlyMode) setPlaying(false);
+                                    }}
+                                    onLoadedMetadata={(event) => {
+                                        const el = event.currentTarget;
+                                        setSourceDuration(el.duration || 0);
+                                        el.playbackRate = PLAYBACK_RATES[rateIndex];
+                                        if (sourceStart > 0 && el.duration > sourceStart) {
+                                            el.currentTime = sourceStart;
+                                        }
+                                    }}
+                                    onTimeUpdate={(event) => {
+                                        const el = event.currentTarget;
+                                        if (isSourceOnlyMode) {
+                                            setCurrentTime(Math.max(0, el.currentTime - sourceStart));
+                                        }
+                                        if (sourceEnd && el.currentTime >= sourceEnd) {
+                                            if (isSourceOnlyMode) {
+                                                if (loop) {
+                                                    el.currentTime = sourceStart;
+                                                    void el.play().catch(() => setPlaying(false));
+                                                } else {
+                                                    el.pause();
+                                                    setPlaying(false);
+                                                }
+                                            } else {
+                                                el.pause();
+                                            }
+                                        }
+                                    }}
+                                    className="max-h-full max-w-full cursor-pointer object-contain"
+                                />
+                                <span className="pointer-events-none absolute top-2 left-2 rounded-md bg-black/65 px-2 py-0.5 font-mono text-[10px] font-medium text-white backdrop-blur-sm">
+                                    原片
+                                    {sourceEnd !== undefined ? ` ${formatTime(sourceStart)}–${formatTime(sourceEnd)}` : ""}
+                                </span>
+                                {showVideo ? (
                                     <button
                                         type="button"
-                                        onClick={() => onGenerateVideo(1)}
-                                        className="cursor-pointer rounded-md px-2.5 py-1 font-medium text-foreground transition hover:bg-black/5 dark:hover:bg-white/10"
+                                        title={sourceMuted ? "开启原片声音" : "静音原片"}
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setSourceMuted((prev) => !prev);
+                                        }}
+                                        className="absolute top-2 right-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-md bg-black/65 text-white backdrop-blur-sm hover:bg-primary"
                                     >
-                                        立即生成
+                                        {sourceMuted ? <VolumeX className="size-3" /> : <Volume2 className="size-3" />}
                                     </button>
-                                    {shot.videoTask && !isGeneratingVideo && generatingCount === 0 ? (
-                                        <>
-                                            <span className="h-3 w-px bg-border" />
-                                            <button
-                                                type="button"
-                                                onClick={onResumeVideo}
-                                                className="cursor-pointer rounded-md px-2.5 py-1 font-medium text-amber-600 transition hover:bg-amber-500/10 dark:text-amber-300"
-                                            >
-                                                查询任务
-                                            </button>
-                                        </>
-                                    ) : null}
-                                </div>
+                                ) : null}
                             </div>
-                        )}
 
-                        {!showVideo && (isGeneratingVideo || generatingCount > 0) ? (
-                            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-card/85 backdrop-blur-xs">
-                                <LoaderCircle className="size-7 animate-spin text-primary" />
-                                <div className="text-xs font-medium text-foreground">
-                                    {generatingCount > 1 ? `正在并发生成 ${generatingCount} 条视频...` : "正在生成本片段视频..."}
+                            {/* 生成视频画面（已生成时并排/上下对照展示） */}
+                            {showVideo ? (
+                                <div className="relative flex min-h-0 items-center justify-center overflow-hidden rounded-xl bg-[#0b1211]">
+                                    <video
+                                        key={`${shot.id}:${videoUrl}`}
+                                        ref={videoRef}
+                                        src={videoUrl}
+                                        loop={!isSequenceMode && loop}
+                                        muted={muted}
+                                        playsInline
+                                        onClick={togglePlay}
+                                        onPlay={() => {
+                                            setPlaying(true);
+                                            if (sourceVideoRef.current) {
+                                                syncSourceSeek(videoRef.current?.currentTime || 0);
+                                                sourceVideoRef.current.playbackRate = PLAYBACK_RATES[rateIndex];
+                                                void sourceVideoRef.current.play().catch(() => undefined);
+                                            }
+                                        }}
+                                        onPause={() => {
+                                            setPlaying(false);
+                                            sourceVideoRef.current?.pause();
+                                        }}
+                                        onEnded={handleVideoEnded}
+                                        onTimeUpdate={(event) => {
+                                            const t = event.currentTarget.currentTime;
+                                            // 生成片循环回到起点时同步把原片也拉回起点
+                                            if (t < currentTime - 0.5 && sourceVideoRef.current && !event.currentTarget.paused) {
+                                                sourceVideoRef.current.currentTime = sourceStart;
+                                                void sourceVideoRef.current.play().catch(() => undefined);
+                                            }
+                                            setCurrentTime(t);
+                                        }}
+                                        onLoadedMetadata={(event) => {
+                                            const el = event.currentTarget;
+                                            setDuration(el.duration || 0);
+                                            el.playbackRate = PLAYBACK_RATES[rateIndex];
+                                        }}
+                                        className="max-h-full max-w-full cursor-pointer object-contain"
+                                    />
+                                    <span className="pointer-events-none absolute top-2 left-2 rounded-md bg-primary/85 px-2 py-0.5 text-[10px] font-medium text-primary-foreground backdrop-blur-sm">
+                                        生成片段
+                                    </span>
                                 </div>
-                            </div>
-                        ) : null}
-                    </div>
+                            ) : null}
+                        </div>
+                    ) : (
+                        <div
+                            className={cn(
+                                "relative flex items-center justify-center overflow-hidden rounded-xl transition",
+                                showVideo
+                                    ? "h-full max-h-full w-full bg-[#0b1211]"
+                                    : isPortrait
+                                      ? "h-full max-h-full aspect-[9/16] max-w-full bg-muted/45"
+                                      : "w-full max-h-full aspect-video bg-muted/45",
+                            )}
+                        >
+                            {showVideo ? (
+                                <video
+                                    key={`${shot.id}:${videoUrl}`}
+                                    ref={videoRef}
+                                    src={videoUrl}
+                                    loop={!isSequenceMode && loop}
+                                    muted={muted}
+                                    playsInline
+                                    onClick={togglePlay}
+                                    onPlay={() => setPlaying(true)}
+                                    onPause={() => setPlaying(false)}
+                                    onEnded={handleVideoEnded}
+                                    onError={() => {
+                                        autoPlayNextRef.current = false;
+                                        pendingSeekRef.current = null;
+                                        setPlaying(false);
+                                    }}
+                                    onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+                                    onLoadedMetadata={(event) => {
+                                        const el = event.currentTarget;
+                                        setDuration(el.duration || 0);
+                                        el.playbackRate = PLAYBACK_RATES[rateIndex];
+                                        if (pendingSeekRef.current !== null) {
+                                            const seek = Math.max(0, Math.min(el.duration || pendingSeekRef.current, pendingSeekRef.current));
+                                            el.currentTime = seek;
+                                            setCurrentTime(seek);
+                                            pendingSeekRef.current = null;
+                                        }
+                                        if (autoPlayNextRef.current) {
+                                            autoPlayNextRef.current = false;
+                                            void el.play().catch(() => setPlaying(false));
+                                        }
+                                    }}
+                                    className="max-h-full max-w-full cursor-pointer object-contain"
+                                />
+                            ) : (
+                                <div className="flex flex-col items-center justify-center gap-2.5 px-5 text-center">
+                                    <div className="flex size-10 items-center justify-center rounded-xl bg-foreground/8 text-muted-foreground">
+                                        <Play className="ml-0.5 size-4 fill-current opacity-65" />
+                                    </div>
+                                    <div className="text-xs font-medium text-muted-foreground">未生成内容</div>
+                                    <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5 text-xs">
+                                        <button
+                                            type="button"
+                                            onClick={() => onGenerateVideo(1)}
+                                            className="cursor-pointer rounded-md px-2.5 py-1 font-medium text-foreground transition hover:bg-black/5 dark:hover:bg-white/10"
+                                        >
+                                            立即生成
+                                        </button>
+                                        {hasSourceVideo ? (
+                                            <>
+                                                <span className="h-3 w-px bg-border" />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setCompareOpen(true)}
+                                                    className="cursor-pointer rounded-md px-2.5 py-1 font-medium text-primary transition hover:bg-accent"
+                                                >
+                                                    看原片对照
+                                                </button>
+                                            </>
+                                        ) : null}
+                                        {shot.videoTask && !isGeneratingVideo && generatingCount === 0 ? (
+                                            <>
+                                                <span className="h-3 w-px bg-border" />
+                                                <button
+                                                    type="button"
+                                                    onClick={onResumeVideo}
+                                                    className="cursor-pointer rounded-md px-2.5 py-1 font-medium text-amber-600 transition hover:bg-amber-500/10 dark:text-amber-300"
+                                                >
+                                                    查询任务
+                                                </button>
+                                            </>
+                                        ) : null}
+                                    </div>
+                                </div>
+                            )}
+
+                            {!showVideo && (isGeneratingVideo || generatingCount > 0) ? (
+                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-card/85 backdrop-blur-xs">
+                                    <LoaderCircle className="size-7 animate-spin text-primary" />
+                                    <div className="text-xs font-medium text-foreground">
+                                        {generatingCount > 1 ? `正在并发生成 ${generatingCount} 条视频...` : "正在生成本片段视频..."}
+                                    </div>
+                                </div>
+                            ) : null}
+                        </div>
+                    )
                 ) : (
                     <div className="text-xs text-muted-foreground">未选择片段</div>
                 )}
@@ -679,7 +963,7 @@ export function StudioVideoStage({
                     <div className="flex items-center gap-0.5">
                         <button
                             type="button"
-                            disabled={!showVideo}
+                            disabled={!showVideo && !isSourceOnlyMode}
                             onClick={() => stepFrame(-0.1)}
                             title="后退一帧"
                             className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md hover:bg-black/5 hover:text-foreground disabled:opacity-30 dark:hover:bg-white/10"
@@ -688,7 +972,7 @@ export function StudioVideoStage({
                         </button>
                         <button
                             type="button"
-                            disabled={!showVideo}
+                            disabled={!showVideo && !isSourceOnlyMode}
                             onClick={() => stepFrame(0.1)}
                             title="前进一帧"
                             className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md hover:bg-black/5 hover:text-foreground disabled:opacity-30 dark:hover:bg-white/10"
@@ -737,6 +1021,124 @@ export function StudioVideoStage({
                     </div>
                 </div>
             </div>
+            {/* 宽屏左右并排同步对比弹窗 */}
+            <Modal
+                title={`原片对照 · ${episodeCode} 片段 ${shot?.sequence ?? ""}${sourceEnd !== undefined ? `（原片 ${formatTime(sourceStart)}–${formatTime(sourceEnd)}）` : ""}`}
+                open={compareModalOpen}
+                onCancel={() => {
+                    modalGenVideoRef.current?.pause();
+                    modalSrcVideoRef.current?.pause();
+                    setCompareModalPlaying(false);
+                    setCompareModalOpen(false);
+                }}
+                footer={null}
+                width={1060}
+                destroyOnHidden
+            >
+                <div className="space-y-3 pt-2">
+                    <div className={cn("grid gap-3", showVideo ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1")}>
+                        <div className="relative overflow-hidden rounded-xl bg-black">
+                            <video
+                                ref={modalSrcVideoRef}
+                                src={sourceVideoUrl}
+                                muted={showVideo ? sourceMuted : muted}
+                                playsInline
+                                onLoadedMetadata={(e) => {
+                                    if (sourceStart > 0 && e.currentTarget.duration > sourceStart) {
+                                        e.currentTarget.currentTime = sourceStart;
+                                    }
+                                }}
+                                onTimeUpdate={(e) => {
+                                    if (sourceEnd && e.currentTarget.currentTime >= sourceEnd) {
+                                        if (loop && !showVideo) {
+                                            e.currentTarget.currentTime = sourceStart;
+                                            void e.currentTarget.play().catch(() => undefined);
+                                        } else {
+                                            e.currentTarget.pause();
+                                            if (!showVideo) setCompareModalPlaying(false);
+                                        }
+                                    }
+                                }}
+                                onClick={toggleCompareModalPlay}
+                                className="max-h-[60vh] w-full cursor-pointer object-contain"
+                            />
+                            <span className="pointer-events-none absolute top-2.5 left-2.5 rounded-md bg-black/70 px-2 py-0.5 text-xs font-medium text-white">
+                                原片片段{sourceEnd !== undefined ? ` (${formatTime(sourceStart)}–${formatTime(sourceEnd)})` : ""}
+                            </span>
+                            {showVideo ? (
+                                <button
+                                    type="button"
+                                    onClick={() => setSourceMuted((prev) => !prev)}
+                                    className="absolute top-2.5 right-2.5 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-black/70 px-2 text-[11px] text-white hover:bg-primary"
+                                >
+                                    {sourceMuted ? <VolumeX className="size-3" /> : <Volume2 className="size-3" />}
+                                    <span>{sourceMuted ? "原片静音" : "原片有声"}</span>
+                                </button>
+                            ) : null}
+                        </div>
+
+                        {showVideo ? (
+                            <div className="relative overflow-hidden rounded-xl bg-black">
+                                <video
+                                    ref={modalGenVideoRef}
+                                    src={videoUrl}
+                                    loop={loop}
+                                    muted={muted}
+                                    playsInline
+                                    onPlay={() => setCompareModalPlaying(true)}
+                                    onPause={() => setCompareModalPlaying(false)}
+                                    onTimeUpdate={(e) => {
+                                        if (e.currentTarget.currentTime < 0.15 && modalSrcVideoRef.current && !e.currentTarget.paused) {
+                                            modalSrcVideoRef.current.currentTime = sourceStart;
+                                            void modalSrcVideoRef.current.play().catch(() => undefined);
+                                        }
+                                    }}
+                                    onClick={toggleCompareModalPlay}
+                                    className="max-h-[60vh] w-full cursor-pointer object-contain"
+                                />
+                                <span className="pointer-events-none absolute top-2.5 left-2.5 rounded-md bg-primary/90 px-2 py-0.5 text-xs font-medium text-primary-foreground">
+                                    生成片段
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setMuted((prev) => !prev)}
+                                    className="absolute top-2.5 right-2.5 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-black/70 px-2 text-[11px] text-white hover:bg-primary"
+                                >
+                                    {muted ? <VolumeX className="size-3" /> : <Volume2 className="size-3" />}
+                                    <span>{muted ? "生成静音" : "生成有声"}</span>
+                                </button>
+                            </div>
+                        ) : null}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-3.5 py-2">
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={toggleCompareModalPlay}
+                                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground transition hover:opacity-90"
+                            >
+                                {compareModalPlaying ? <Pause className="size-3.5 fill-current" /> : <Play className="size-3.5 fill-current" />}
+                                <span>{compareModalPlaying ? "同步暂停" : "同步播放"}</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (modalSrcVideoRef.current) modalSrcVideoRef.current.currentTime = sourceStart;
+                                    if (modalGenVideoRef.current) modalGenVideoRef.current.currentTime = 0;
+                                }}
+                                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs text-muted-foreground transition hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
+                            >
+                                <SkipBack className="size-3.5" />
+                                <span>回到起点</span>
+                            </button>
+                        </div>
+                        <span className="text-xs text-muted-foreground">
+                            点击任意画面可同步播放/暂停，右上角可独立切换原片声与生成片声。
+                        </span>
+                    </div>
+                </div>
+            </Modal>
         </aside>
     );
 }

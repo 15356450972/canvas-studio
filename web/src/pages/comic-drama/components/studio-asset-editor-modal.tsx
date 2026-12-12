@@ -176,7 +176,7 @@ export function StudioAssetEditorModal({
             setVoiceAudioName(undefined);
         }
         setImageModel(project.imageModel || effectiveConfig.imageModel || "");
-        setImageSize(project.imageSize || (defaultKind === "scene" ? project.aspectRatio : "1:1"));
+        setImageSize(project.imageSize || project.aspectRatio || effectiveConfig.size || "16:9");
         setImageQuality(project.imageQuality || effectiveConfig.quality || "auto");
         setImageBackground(project.imageBackground || "");
         setAudioModel(effectiveConfig.audioModel || "");
@@ -184,7 +184,7 @@ export function StudioAssetEditorModal({
         setGeneratingImage(false);
         setGeneratingVoice(false);
         setMentionOpen(false);
-    }, [open, initialAsset, defaultKind, project.imageModel, project.imageSize, project.aspectRatio, project.imageQuality, project.imageBackground, effectiveConfig.imageModel, effectiveConfig.quality, effectiveConfig.audioModel]);
+    }, [open, initialAsset, defaultKind, project.imageModel, project.imageSize, project.aspectRatio, project.imageQuality, project.imageBackground, effectiveConfig.imageModel, effectiveConfig.size, effectiveConfig.quality, effectiveConfig.audioModel]);
 
     const copy = KIND_COPY[kind];
 
@@ -193,12 +193,12 @@ export function StudioAssetEditorModal({
             ...effectiveConfig,
             model: imageModel || project.imageModel || effectiveConfig.imageModel || effectiveConfig.model,
             imageModel: imageModel || project.imageModel || effectiveConfig.imageModel || effectiveConfig.model,
-            size: imageSize || project.imageSize || "1:1",
+            size: imageSize || project.imageSize || project.aspectRatio || effectiveConfig.size || "16:9",
             quality: imageQuality || project.imageQuality || effectiveConfig.quality || "auto",
             background: imageBackground,
             count: "1",
         }),
-        [effectiveConfig, imageModel, project.imageModel, imageSize, project.imageSize, imageQuality, project.imageQuality, imageBackground],
+        [effectiveConfig, imageModel, project.imageModel, imageSize, project.imageSize, project.aspectRatio, imageQuality, project.imageQuality, imageBackground],
     );
 
     const mentionableAssets = useMemo(

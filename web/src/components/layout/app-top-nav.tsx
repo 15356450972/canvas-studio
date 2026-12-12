@@ -32,8 +32,11 @@ export function AppTopNav() {
     const setTheme = useThemeStore((state) => state.setTheme);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
 
-    // 仅在进入具体项目工作台（/comic-drama/:id 或 /canvas/:id）时隐藏全局顶栏，主页（/）与列表页保持一致单行顶栏
-    const hideHeader = /^\/comic-drama\/[^/]+/.test(pathname) || /^\/canvas\/[^/]+/.test(pathname);
+    // 仅在进入具体项目工作台（/comic-drama/:id、/video-reverse/:id 或 /canvas/:id）时隐藏全局顶栏，主页（/）与列表页保持一致单行顶栏
+    const hideHeader =
+        /^\/comic-drama\/[^/]+/.test(pathname) ||
+        /^\/video-reverse\/[^/]+/.test(pathname) ||
+        /^\/canvas\/[^/]+/.test(pathname);
     const slug = pathname === "/" ? "comic-drama" : pathname.split("/").filter(Boolean)[0];
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : "comic-drama";
 

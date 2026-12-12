@@ -384,6 +384,7 @@ export default {
         image: "Image Studio",
         video: "Video Studio",
         "comic-drama": "Drama Studio",
+        "video-reverse": "Video Reverse",
         prompts: "Prompt Library",
         assets: "Assets",
         config: "Settings",

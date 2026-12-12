@@ -140,26 +140,37 @@ export const useAssetStore = create<AssetStore>()(
                 assetStorage.requireReady();
                 window.setTimeout(() => {
                     void (async () => {
-                        const [{ flushCanvasStorage, useCanvasStore }, { COMIC_DRAMA_STORE_KEY, flushComicDramaStorage, isComicDramaStorageReady, useComicDramaStore }] = await Promise.all([
+                        const [
+                            { flushCanvasStorage, useCanvasStore },
+                            { COMIC_DRAMA_STORE_KEY, flushComicDramaStorage, isComicDramaStorageReady, useComicDramaStore },
+                            { VIDEO_REVERSE_STORE_KEY, flushVideoReverseStorage, isVideoReverseStorageReady, useVideoReverseStore },
+                        ] = await Promise.all([
                             import("@/stores/canvas/use-canvas-store"),
                             import("@/stores/use-comic-drama-store"),
+                            import("@/stores/use-video-reverse-store"),
                         ]);
                         const ready = () =>
                             assetStorage.isReady() &&
                             useCanvasStore.getState().hydrated &&
                             isComicDramaStorageReady() &&
                             useComicDramaStore.getState().hydrated &&
+                            isVideoReverseStorageReady() &&
+                            useVideoReverseStore.getState().hydrated &&
                             !Object.values(useStorageStatusStore.getState().issues).some(
                                 (issue) =>
                                     (issue.operation === "write" || issue.severity === "warning") &&
-                                    (issue.key === ASSET_STORE_KEY || issue.key === "infinite-canvas:canvas_store" || issue.key === COMIC_DRAMA_STORE_KEY),
+                                    (issue.key === ASSET_STORE_KEY ||
+                                        issue.key === "infinite-canvas:canvas_store" ||
+                                        issue.key === COMIC_DRAMA_STORE_KEY ||
+                                        issue.key === VIDEO_REVERSE_STORE_KEY),
                             );
-                        await Promise.all([assetStorage.flush(), flushCanvasStorage(), flushComicDramaStorage()]);
+                        await Promise.all([assetStorage.flush(), flushCanvasStorage(), flushComicDramaStorage(), flushVideoReverseStorage()]);
                         if (!ready()) return;
                         const comicDramaProjects = useComicDramaStore.getState().projects;
-                        await cleanupUnusedImages({ assets: get().assets, projects: useCanvasStore.getState().projects, comicDramaProjects, extra });
+                        const videoReverseProjects = useVideoReverseStore.getState().projects;
+                        await cleanupUnusedImages({ assets: get().assets, projects: useCanvasStore.getState().projects, comicDramaProjects, videoReverseProjects, extra });
                         if (!ready()) return;
-                        await cleanupUnusedMedia({ assets: get().assets, projects: useCanvasStore.getState().projects, comicDramaProjects, extra });
+                        await cleanupUnusedMedia({ assets: get().assets, projects: useCanvasStore.getState().projects, comicDramaProjects, videoReverseProjects, extra });
                     })().catch((error) => reportStorageIssue(ASSET_STORE_KEY, "write", error));
                 }, 0);
             },

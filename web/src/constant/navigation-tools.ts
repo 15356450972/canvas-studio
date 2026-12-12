@@ -1,9 +1,13 @@
-import { Clapperboard, Images, Maximize2, Settings2 } from "lucide-react";
+import { Clapperboard, Images, Maximize2, ScanSearch, Settings2 } from "lucide-react";
 
 export const navigationTools = [
     {
         slug: "comic-drama",
         icon: Clapperboard,
+    },
+    {
+        slug: "video-reverse",
+        icon: ScanSearch,
     },
     {
         slug: "canvas",

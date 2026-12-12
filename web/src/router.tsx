@@ -6,6 +6,7 @@ import CanvasPage from "@/pages/canvas";
 import CanvasProjectPage from "@/pages/canvas/project";
 import ComicDramaPage from "@/pages/comic-drama";
 import ConfigPage from "@/pages/config";
+import VideoReversePage from "@/pages/video-reverse";
 
 export const router = createBrowserRouter([
     {
@@ -18,6 +19,8 @@ export const router = createBrowserRouter([
             { path: "/", element: <ComicDramaPage mode="home" /> },
             { path: "/comic-drama", element: <ComicDramaPage mode="home" /> },
             { path: "/comic-drama/:id", element: <ComicDramaPage mode="workspace" /> },
+            { path: "/video-reverse", element: <VideoReversePage mode="home" /> },
+            { path: "/video-reverse/:id", element: <VideoReversePage mode="workspace" /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <CanvasProjectPage /> },
             { path: "/assets", element: <AssetsPage /> },

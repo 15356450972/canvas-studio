@@ -28,6 +28,7 @@ type GeneratedAssetDraft = {
     kind: ComicDramaAssetKind;
     name: string;
     description: string;
+    voiceDescription?: string;
     prompt: string;
 };
 
@@ -58,7 +59,7 @@ function resolveImageConfig(
         ...config,
         model,
         imageModel: model,
-        size: overrides?.size || project.imageSize || project.aspectRatio,
+        size: overrides?.size || project.imageSize || project.aspectRatio || config.size || "16:9",
         quality: overrides?.quality || project.imageQuality || config.quality || "auto",
         count: overrides?.count || project.imageCount || "1",
         background: overrides?.background ?? project.imageBackground ?? "",
@@ -135,18 +136,21 @@ export async function expandDramaScript(config: AiConfig, project: ComicDramaPro
 export async function extractDramaAssets(config: AiConfig, project: ComicDramaProject, signal?: AbortSignal): Promise<ComicDramaAsset[]> {
     const textConfig = resolveTextConfig(config, project);
     const systemPrompt = [
-        "你是 AI 漫剧美术设定总监。请从剧本中提取核心人物、场景和关键道具，并输出严格 JSON 数组。",
+        "你是商业广告与 AI 漫剧美术设定总监。请从剧本中提取核心人物和主要场景（除非剧本有核心关键道具否则无需提取普通小道具），并输出严格 JSON 数组。",
         "每个元素格式：",
-        '{"kind":"character|scene|prop","name":"名称","description":"简明外观/环境/特征设定","prompt":"可直接用于 AI 生图的中文设定提示词"}',
+        '{"kind":"character|scene|prop","name":"名称","description":"高识别度外观/肤质/服饰/空间核心锚点（30-70字，人物须写清肤色质感、发型或头冠、关键配饰、服装及手部特征防穿帮）","voiceDescription":"仅人物填写：音色与说话风格（如 低沉清冷富有磁性的御姐普通话 / 明亮爽朗的年轻男声）；场景留空","prompt":"可直接用于 AI 生图的中文设定提示词"}',
         "设定提示词规则：",
-        "- character：纯白背景角色三视图设定图（正面、侧面、背面），明确发型、五官、服饰、配色、画风；",
-        "- scene：不含任何人物和剧情动作的空景概念设定图，明确空间结构、光线、天气、色调、画风；",
-        "- prop：纯白背景道具多视角设定图，明确材质、造型、细节、画风。",
+        "- character 必须严格使用【写实真人·十格人物设定图】架构编写（用 \\n 分段）：",
+        "  1) 开头定调：生成一个写实风格真人角色设定图，写实真人风格，非二次元（结合画风微调）；",
+        "  2) 依次写明：角色本体（年龄性别/气质/可见证据）、面孔（人种骨相/肤质/眉眼瞳孔/唇部细节）、服装与服装配色要求（避免纯黑纯白单调配色，写清版型与和谐配色）、发色与发型（或头冠）、头身比与身高体型；",
+        "  3) 影棚与十格硬参数：背景：平整中性中灰影棚，十格共用。光：单侧柔和方向光，自然衰减。分辨率：平台最高。人物设定图·十格参数，严格按以下执行：上排45%，第二排27.5%，第三排27.5%；上排四格宽度比1:1:1:2，第4格大头照宽度为单个全身格的两倍，占满上排全高，脸面积约为任一角度格的1.5–2倍，是全图唯一定版脸；三个全身格等宽等高，人在格内上下居中，头脚留白一致；第二、三排六格完全同一规格，同宽同高，头占比相同，裁切都停在肩线。十格内容：第1格全身正面（头顶到脚不裁，脸与头用纯白圆盘遮住）；第2格全身侧面90°（同上白盘遮脸）；第3格全身背面（含头与发型）；第4格大特写（肩线以下裁切，脸占满整格，全图最锐直视镜头）；第5格三四左45°头部特写（肩以上）；第6格右侧面90°头部特写（肩以上）；第7格正面（下巴微收，视线自眉下抬起）；第8格正面微俯（相机略高于眼位）；第9格后脑（相机与头同高，发型完整可见）；第10格三四右45°（视线略偏出画面）。三条硬规矩：格子按上述比重执行，不许把大头照缩到和全身格一样大；脸只出现在第4格与第5–10格共七格，格内要够大够锐，第1、2格白盘盖脸；十格同一人、同一套服装，核心外观特征十格保持一致。",
+        "  4) 英文锁定句与质量尾句：same real person in all ten panels, consistent across panels\\nwardrobe consistent in every frame\\n质量尾句：写实真人风格，电影级质感，自然皮肤质感不磨皮，光影对比，高细节，8K，无文字，无水印，无logo。",
+        "- scene：不含任何人物和剧情动作的高解析空景概念设定图，明确空间材质、自然光线、空气通透度与影调，严禁灰雾噪点，无文字水印。",
         "只输出 JSON 数组，不要输出任何额外文字。",
     ].join("\n");
     const userPrompt = [
         `题材类型：${project.genre}`,
-        `全局画风：${project.visualStyle || "国漫电影级画质"}`,
+        `全局画风：${project.visualStyle || "高清晰度商业广告级实拍画质"}`,
         `剧本正文：\n${project.script}`,
     ].join("\n\n");
     const raw = await runTextPrompt(textConfig, systemPrompt, userPrompt, signal);
@@ -161,6 +165,7 @@ export async function extractDramaAssets(config: AiConfig, project: ComicDramaPr
                 kind,
                 name: String(item.name || "").trim(),
                 description: String(item.description || "").trim(),
+                voiceDescription: kind === "character" ? String(item.voiceDescription || item.voice_description || "").trim() : undefined,
                 prompt: String(item.prompt || "").trim(),
             };
         })
@@ -171,6 +176,7 @@ export async function extractDramaAssets(config: AiConfig, project: ComicDramaPr
         kind: draft.kind,
         name: draft.name,
         description: draft.description,
+        ...(draft.voiceDescription ? { voiceDescription: draft.voiceDescription } : {}),
         prompt: draft.prompt || buildDefaultAssetPrompt(draft.kind, draft.name, draft.description, project.visualStyle),
         status: "idle",
     }));
@@ -179,30 +185,39 @@ export async function extractDramaAssets(config: AiConfig, project: ComicDramaPr
 export async function splitScriptToShots(
     config: AiConfig,
     project: ComicDramaProject,
-    options?: { hint?: string; targetCount?: number; signal?: AbortSignal },
+    options?: { hint?: string; targetCount?: number; maxSeconds?: number; signal?: AbortSignal },
 ): Promise<ComicDramaShot[]> {
     const textConfig = resolveTextConfig(config, project);
+    const capSeconds = Math.max(4, Math.min(15, Number(options?.maxSeconds || project.defaultSeconds || 15) || 15));
+    const aspectLabel = project.aspectRatio === "9:16" ? "9:16竖屏" : project.aspectRatio === "1:1" ? "1:1方画幅" : "16:9横屏";
     const assetGuide = project.assets.length
-        ? project.assets.map((asset) => `- ${asset.name}（${asset.kind === "character" ? "人物" : asset.kind === "scene" ? "场景" : "道具"}）：${asset.description || asset.prompt}`).join("\n")
+        ? project.assets
+              .map((asset) => {
+                  const kindLabel = asset.kind === "character" ? "人物" : asset.kind === "scene" ? "场景" : "道具";
+                  const voice = asset.voiceDescription?.trim() ? `｜音色：${asset.voiceDescription.trim()}` : "";
+                  return `- @${asset.name}（${kindLabel}${voice}）：${asset.description || asset.prompt}`;
+              })
+              .join("\n")
         : "暂无预设资产";
     const systemPrompt = [
-        "你是 AI 漫剧分镜导演。请根据剧本和视觉资产表，将剧本拆解为可直接生成分镜视频的连续镜头清单，输出严格 JSON 数组。",
-        "每个镜头元素格式：",
-        '{"title":"简短镜头名","durationSeconds":"6","videoPrompt":"可直接输入视频模型的完整中文分镜提示词（包含景别、运镜、画面构图、出场角色用 @名称 标记、人物动作表情、对白/旁白声画情绪、场景光影与画风，不含字幕）","assetNames":["本镜头出现的资产名称，必须与给定资产表名称一致"]}',
-        "要求：",
-        "- 镜头连贯、叙事节奏紧凑，每个镜头时长建议 4-15 秒，与画面动作量匹配；",
-        "- videoPrompt 必须完整、具体、可直接出片，涉及角色和场景时尽量用 @名称 引用给定资产表中的名称；",
-        "- 只输出 JSON 数组，不要额外解释。",
+        "你是顶级商业广告与音画同出 AI 视频（Seedance / Veo / Sora）分镜导演。请根据剧本和视觉资产表，将剧本拆解为每条不超过给定秒数上限（默认 ≤15 秒）的高清晰度、可直接生成成片的连续分镜清单，输出严格 JSON 数组。",
+        "每个元素格式：",
+        '{"title":"场景 · 片段简短标题","durationSeconds":"15","videoPrompt":"完整商业级多段硬切中文分镜提示词","assetNames":["本段出场的资产名称，必须与给定资产表名称一致"]}',
+        "每条 videoPrompt 必须严格采用以下高成片率结构：",
+        `1. 第一段【总控画质与防翻车锁定】：写明题材质感、${aspectLabel}、光学镜头与通透明亮纯净色彩、具体场景与自然光线，明确防脏负向约束（如“严禁灰蒙蒙雾气、严禁面部噪点暗斑或胶片颗粒”）与“全程无字幕、无文字、无水印。”；紧接一句“严格保持 @角色1（括号复述核心肤质、发冠/发型、服饰与手部特征）与 @角色2（...）外观完全一致。”`,
+        `2. 后续段落【按 3-4 秒硬切时间轴展开，总时长 ≤${capSeconds} 秒】：用自然流畅的导演语言按“0-4秒：...”、“4-8秒：硬切至...”、“8-12秒：硬切至...”、“12-15秒：硬切至...”分段描述；每段写清左右空间站位（如左侧 @角色1 / 右侧 @角色2）、景别、运镜（如平稳微推/微距仰拍）、动作细节与干净肤质。`,
+        "3. 【口型与音色绑定】：人物开口说话时必须写清“嘴唇自然清晰开合，用<角色音色风格>说道：“完整台词””；旁白/画外音标注“@角色 <音色>的画外音继续清晰说道：“...””；自然融入克制的环境音与转场音效。",
+        "4. 只输出严格 JSON 数组，不要输出任何额外解释。",
     ].join("\n");
     const userPrompt = [
         `项目名称：${project.title}`,
         `题材类型：${project.genre}`,
-        `画面比例：${project.aspectRatio}`,
-        `默认单镜时长参考：${project.defaultSeconds} 秒`,
-        `全局画风：${project.visualStyle || "电影级画质"}`,
-        options?.targetCount ? `期望镜头数量：约 ${options.targetCount} 个` : "镜头数量：请按剧本内容合理拆分",
+        `画面比例：${aspectLabel}`,
+        `单条视频时长上限：每条 ≤ ${capSeconds} 秒（推荐每条 10-${capSeconds} 秒，按每 3-4 秒一个硬切组织完整微高潮）`,
+        `全局画风：${project.visualStyle || "高清晰度商业广告级实拍画质，通透明亮、极高锐度与纯净色彩"}`,
+        options?.targetCount ? `期望片段数量：约 ${options.targetCount} 条` : "片段数量：按剧本完整内容覆盖，不要漏掉剧情与台词",
         options?.hint?.trim() ? `创作重点指示：${options.hint.trim()}` : "",
-        `可用视觉资产列表：\n${assetGuide}`,
+        `可用视觉资产列表（提示词中必须使用完全一致的 @名称）：\n${assetGuide}`,
         `剧本正文：\n${project.script}`,
     ]
         .filter(Boolean)
@@ -258,12 +273,21 @@ export async function splitScriptToShots(
 }
 
 export function buildDefaultAssetPrompt(kind: ComicDramaAssetKind, name: string, description: string, visualStyle: string) {
+    if (kind === "character") {
+        return [
+            `生成一个写实风格真人角色设定图，写实真人风格，非二次元。${visualStyle ? `整体质感：${visualStyle}。` : ""}`,
+            `角色本体：${name}。${description || "自然真实东亚人物形象，五官立体、穿搭和谐有辨识度。"}`,
+            "背景：平整中性中灰影棚，十格共用。光：单侧柔和方向光，自然衰减。分辨率：平台最高。",
+            "人物设定图·十格参数，严格按以下执行：上排45%，第二排27.5%，第三排27.5%；上排四格宽度比1:1:1:2，第4格大头照宽度为单个全身格的两倍，占满上排全高，脸面积约为任一角度格的1.5–2倍，是全图唯一定版脸；三个全身格等宽等高，人在格内上下居中，头脚留白一致；第二、三排六格完全同一规格，同宽同高，头占比相同，裁切都停在肩线。十格内容：第1格全身正面，头顶到脚不裁，脸与头用纯白圆盘遮住；第2格全身侧面90°，同上白盘遮脸；第3格全身背面，含头与发型；第4格大特写，肩线以下裁切，脸占满整格，全图最锐，直视镜头；第5格三四左45°头部特写，肩以上；第6格右侧面90°头部特写，肩以上；第7格正面，下巴微收，视线自眉下抬起；第8格正面微俯，相机略高于眼位；第9格后脑，相机与头同高，发型完整可见；第10格三四右45°，视线略偏出画面。三条硬规矩：格子按上述比重执行，不许把大头照缩到和全身格一样大；脸只出现在第4格与第5–10格共七格，格内要够大够锐，第1、2格白盘盖脸；十格同一人、同一套服装，核心外观特征十格保持一致。",
+            "same real person in all ten panels, consistent across panels",
+            "wardrobe consistent in every frame",
+            "质量尾句：写实真人风格，电影级质感，自然皮肤质感不磨皮，光影对比，高细节，8K，无文字，无水印，无logo。",
+        ].join("\n");
+    }
     const prefix =
-        kind === "character"
-            ? `${name}，角色三视图设定图（正面、侧面、背面全身站姿），纯白背景，无文字水印`
-            : kind === "scene"
-              ? `${name}，空景概念场景设定图，画面中不要出现任何人物`
-              : `${name}，关键道具多视角设定图，纯白背景，展示清晰材质与结构细节`;
+        kind === "scene"
+            ? `${name}，空景概念场景设定图，画面中不要出现任何人物`
+            : `${name}，关键道具多视角设定图，纯白背景，展示清晰材质与结构细节`;
     return [prefix, description, visualStyle].filter(Boolean).join("，");
 }
 
@@ -280,7 +304,7 @@ export async function generateDramaAssetImage(
         background?: string;
     },
 ): Promise<UploadedImage> {
-    const size = options?.size || project.imageSize || (asset.kind === "scene" ? project.aspectRatio : "1:1");
+    const size = options?.size || project.imageSize || project.aspectRatio || config.size || "16:9";
     const imageConfig = resolveImageConfig(config, project, {
         size,
         count: "1",
@@ -470,9 +494,15 @@ async function hydrateShotListMedia(shots: ComicDramaShot[]): Promise<ComicDrama
                 const url = media.storageKey ? await resolveMediaUrl(media.storageKey, media.url) : media.url;
                 return url && url !== media.url ? { ...media, url } : media;
             };
-            const [image, video, imageHistory, videoHistory] = await Promise.all([
+            const hydrateSourceVid = async (media?: ComicDramaShot["sourceVideo"]) => {
+                if (!media) return media;
+                const url = media.storageKey ? await resolveMediaUrl(media.storageKey, media.url) : media.url;
+                return url && url !== media.url ? { ...media, url } : media;
+            };
+            const [image, video, sourceVideo, imageHistory, videoHistory] = await Promise.all([
                 hydrateImg(shot.image),
                 hydrateVid(shot.video),
+                hydrateSourceVid(shot.sourceVideo),
                 shot.imageHistory ? Promise.all(shot.imageHistory.map((item) => hydrateImg(item))) : undefined,
                 shot.videoHistory ? Promise.all(shot.videoHistory.map((item) => hydrateVid(item))) : undefined,
             ]);
@@ -480,6 +510,7 @@ async function hydrateShotListMedia(shots: ComicDramaShot[]): Promise<ComicDrama
                 ...shot,
                 ...(image ? { image } : {}),
                 ...(video ? { video } : {}),
+                ...(sourceVideo ? { sourceVideo } : {}),
                 ...(imageHistory ? { imageHistory: imageHistory.filter((item): item is NonNullable<typeof item> => Boolean(item)) } : {}),
                 ...(videoHistory ? { videoHistory: videoHistory.filter((item): item is NonNullable<typeof item> => Boolean(item)) } : {}),
             };
@@ -505,10 +536,19 @@ export async function hydrateComicDramaProjectMedia(project: ComicDramaProject):
             }),
         ),
         Promise.all(
-            rawEpisodes.map(async (episode) => ({
-                ...episode,
-                shots: await hydrateShotListMedia(episode.shots),
-            })),
+            rawEpisodes.map(async (episode) => {
+                const sourceVideo = episode.sourceVideo?.storageKey
+                    ? {
+                          ...episode.sourceVideo,
+                          url: await resolveMediaUrl(episode.sourceVideo.storageKey, episode.sourceVideo.url),
+                      }
+                    : episode.sourceVideo;
+                return {
+                    ...episode,
+                    ...(sourceVideo ? { sourceVideo } : {}),
+                    shots: await hydrateShotListMedia(episode.shots),
+                };
+            }),
         ),
     ]);
     const active = episodes.find((ep) => ep.id === project.activeEpisodeId) || episodes[0];

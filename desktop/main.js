@@ -1,13 +1,15 @@
 import { app, BrowserWindow, ipcMain, nativeImage, net, protocol, session, shell } from "electron";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { basename, join, normalize, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { handleImageFolder } from "./image-folder.js";
-import { startMcpBridge } from "./mcp-bridge.js";
+import { handleMcpInfo, startMcpBridge } from "./mcp-bridge.js";
+
+let mcpBridge = null;
 
 // 窗口“自己消失”时，终端里的输出会随父进程一起没掉，崩溃报告又只在硬崩溃时才有。
 // 这里把启动、退出、信号、渲染进程崩溃、未捕获异常都写到 userData/main.log，事后可以直接看是谁让进程退出的。
@@ -34,6 +36,49 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
 // 把画布里的媒体拖到剪映、Finder 等外部应用。网页的 HTML5 拖拽只能带 URL，对方拿不到文件，
 // 必须由主进程落盘一份真实文件再调用 startDrag，效果等同于从 Finder 拖文件出来。
 const dragCacheDir = () => join(app.getPath("userData"), "drag-cache");
+const videoReverseCacheDir = () => join(app.getPath("userData"), "video-reverse");
+
+function sanitizeCacheName(raw) {
+    return basename(String(raw || "")).replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^\.+/, "");
+}
+
+function guessVideoMime(fileName) {
+    const lower = fileName.toLowerCase();
+    if (lower.endsWith(".mov")) return "video/quicktime";
+    if (lower.endsWith(".webm")) return "video/webm";
+    if (lower.endsWith(".mkv")) return "video/x-matroska";
+    if (lower.endsWith(".m4v")) return "video/x-m4v";
+    return "video/mp4";
+}
+
+async function handleVideoReverseCache(request, rest) {
+    const rawName = decodeURIComponent(rest.replace(/^\/video-reverse-cache\/?/, ""));
+    const safeName = sanitizeCacheName(rawName);
+    if (!safeName) return Response.json({ error: "缺少缓存文件名" }, { status: 400 });
+    const dir = videoReverseCacheDir();
+    const filePath = join(dir, safeName);
+
+    if (request.method === "POST") {
+        await mkdir(dir, { recursive: true });
+        const data = Buffer.from(await request.arrayBuffer());
+        await writeFile(filePath, data);
+        return Response.json({ path: filePath, fileName: safeName });
+    }
+    if (request.method === "GET") {
+        const info = await stat(filePath).catch(() => null);
+        if (!info?.isFile()) return new Response("not found", { status: 404 });
+        const data = await readFile(filePath);
+        return new Response(data, {
+            status: 200,
+            headers: { "Content-Type": guessVideoMime(safeName) },
+        });
+    }
+    if (request.method === "DELETE") {
+        await unlink(filePath).catch(() => undefined);
+        return Response.json({ ok: true });
+    }
+    return new Response("method not allowed", { status: 405 });
+}
 
 // startDrag 必须要一张拖拽预览图（macOS 上不能是空图）；优先用应用图标，缺了退回内置的小方块。
 const FALLBACK_DRAG_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAF0lEQVR42mNkYPhfz0BEwKCaGmphAABxbgQBRk7c9QAAAABJRU5ErkJggg==";
@@ -192,7 +237,16 @@ async function handle(request) {
     const url = new URL(request.url);
     const [, prefix, rest = "/"] = url.pathname.match(/^\/(__[a-z]+)(\/.*)?$/) || [];
     try {
-        if (prefix === "__desktop") return await handleImageFolder(request, rest, BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]);
+        if (prefix === "__desktop") {
+            if (rest === "/mcp-info") {
+                if (request.method !== "GET") return new Response("method not allowed", { status: 405 });
+                return await handleMcpInfo(mcpBridge?.getStatus);
+            }
+            if (rest.startsWith("/video-reverse-cache")) {
+                return await handleVideoReverseCache(request, rest);
+            }
+            return await handleImageFolder(request, rest, BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]);
+        }
         if (!prefix || !Object.hasOwn(upstreams, prefix)) return devServerUrl ? await serveDev(request, url) : await serveStatic(url.pathname);
         if (prefix === "__media" && request.method !== "GET") return new Response("method not allowed", { status: 405 });
         if (prefix === "__upload" && request.method !== "POST" && request.method !== "PUT") return new Response("method not allowed", { status: 405 });
@@ -252,7 +306,7 @@ if (!app.requestSingleInstanceLock()) {
         ignoreNonLatin1ResponseHeaders();
         protocol.handle("app", handle);
         if (devMode) devServerUrl = await startDevServer();
-        await startMcpBridge({ ensureWindow: createWindow, log });
+        mcpBridge = await startMcpBridge({ ensureWindow: createWindow, log });
         createWindow();
         app.on("activate", () => {
             if (!BrowserWindow.getAllWindows().length) createWindow();

@@ -56,6 +56,14 @@ export type ComicDramaVideoMedia = {
     durationMs?: number;
 };
 
+export type ComicDramaSourceVideoRef = {
+    url: string;
+    storageKey?: string;
+    startSeconds?: number;
+    endSeconds?: number;
+    label?: string;
+};
+
 export type ComicDramaShot = {
     id: string;
     sequence: number;
@@ -89,6 +97,7 @@ export type ComicDramaShot = {
     video?: ComicDramaVideoMedia;
     videoHistory?: ComicDramaVideoMedia[];
     videoTask?: VideoGenerationTask;
+    sourceVideo?: ComicDramaSourceVideoRef;
 };
 
 export type ComicDramaEpisode = {
@@ -97,6 +106,7 @@ export type ComicDramaEpisode = {
     title: string;
     script: string;
     shots: ComicDramaShot[];
+    sourceVideo?: ComicDramaSourceVideoRef;
     createdAt: string;
     updatedAt: string;
 };
