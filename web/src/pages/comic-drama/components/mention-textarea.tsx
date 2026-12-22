@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef, type KeyboardEvent, type UIEvent } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, forwardRef, type KeyboardEvent, type UIEvent } from "react";
 import { Image as ImageIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -34,6 +34,9 @@ export type MentionTextareaHandle = {
 };
 
 type MentionTextareaProps = {
+    ariaLabel?: string;
+    popupAbove?: boolean;
+    disabled?: boolean;
     value: string;
     onChange: (value: string) => void;
     assets: ComicDramaAsset[];
@@ -51,7 +54,7 @@ function escapeRegExp(text: string) {
 
 function findMentionRange(text: string, caret: number): MentionRange | null {
     const before = text.slice(0, caret);
-    const match = /(?:^|[\s，。！？、；：,.!?;:(\[（【])@([^\s@，。！？、；：,.!?;:)\]}）】]{0,24})$/.exec(before);
+    const match = /(?:^|[^a-zA-Z0-9_@])@([^\s@，。！？、；：,.!?;:)\]}）】]{0,24})$/.exec(before);
     if (!match) return null;
     const query = match[1] || "";
     const start = caret - query.length - 1;
@@ -70,7 +73,7 @@ export function extractMentionedAssetIds(text: string, assets: ComicDramaAsset[]
 
 type TextSegment = { text: string; asset?: ComicDramaAsset };
 
-function splitMentionSegments(text: string, assets: ComicDramaAsset[]): TextSegment[] {
+function splitMentionSegments(text: string, assets: ComicDramaAsset[], bound: Set<string> | null): TextSegment[] {
     if (!text) return [];
     const namedAssets = assets
         .map((asset) => ({ asset, name: asset.name.trim() }))
@@ -78,9 +81,9 @@ function splitMentionSegments(text: string, assets: ComicDramaAsset[]): TextSegm
         .sort((a, b) => b.name.length - a.name.length);
     if (!namedAssets.length) return [{ text }];
 
-    const byName = new Map<string, ComicDramaAsset>();
+    const byName = new Map<string, ComicDramaAsset[]>();
     for (const item of namedAssets) {
-        if (!byName.has(item.name)) byName.set(item.name, item.asset);
+        byName.set(item.name, [...(byName.get(item.name) || []), item.asset]);
     }
     const pattern = new RegExp(`@(${Array.from(byName.keys()).map(escapeRegExp).join("|")})`, "g");
     const segments: TextSegment[] = [];
@@ -90,7 +93,9 @@ function splitMentionSegments(text: string, assets: ComicDramaAsset[]): TextSegm
         if (match.index > lastIndex) {
             segments.push({ text: text.slice(lastIndex, match.index) });
         }
-        segments.push({ text: match[0], asset: byName.get(match[1]) });
+        const matches = byName.get(match[1])!;
+        const selected = matches.length === 1 ? matches : matches.filter((item) => bound?.has(item.id));
+        segments.push({ text: match[0], asset: selected.length === 1 ? selected[0] : undefined });
         lastIndex = match.index + match[0].length;
     }
     if (lastIndex < text.length) {
@@ -100,23 +105,34 @@ function splitMentionSegments(text: string, assets: ComicDramaAsset[]): TextSegm
 }
 
 export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextareaProps>(function MentionTextarea(
-    { value, onChange, assets, boundAssetIds, onMentionAsset, onPasteFiles, onSubmitShortcut, placeholder, className },
+    { value, onChange, assets, boundAssetIds, onMentionAsset, onPasteFiles, onSubmitShortcut, placeholder, className, ariaLabel, popupAbove, disabled },
     ref,
 ) {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const backdropRef = useRef<HTMLDivElement>(null);
     const [range, setRange] = useState<MentionRange | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
+    const pendingCaret = useRef<number | null>(null);
+
+    // 在下一次键入前恢复光标，避免连续输入 @ 时光标退回上一个引用。
+    useLayoutEffect(() => {
+        const el = textareaRef.current;
+        const caret = pendingCaret.current;
+        if (!el || caret === null) return;
+        pendingCaret.current = null;
+        el.focus();
+        el.setSelectionRange(caret, caret);
+    });
 
     const boundSet = useMemo(() => (boundAssetIds ? new Set(boundAssetIds) : null), [boundAssetIds]);
-    const segments = useMemo(() => splitMentionSegments(value, assets), [assets, value]);
+    const segments = useMemo(() => splitMentionSegments(value, assets, boundSet), [assets, value, boundSet]);
 
     const candidates = useMemo(() => {
         if (!range) return [];
         const keyword = range.query.trim().toLowerCase();
         return assets.filter((asset) => {
             if (!keyword) return true;
-            return asset.name.toLowerCase().includes(keyword) || KIND_STYLE[asset.kind].label.includes(keyword);
+            return asset.name.toLowerCase().includes(keyword) || KIND_STYLE[asset.kind].label.includes(keyword) || (asset.kind === "character" && "角色".includes(keyword));
         });
     }, [assets, range]);
 
@@ -138,16 +154,10 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
         const target = range ?? { start: value.length, end: value.length, query: "" };
         const inserted = `@${asset.name} `;
         const nextValue = `${value.slice(0, target.start)}${inserted}${value.slice(target.end)}`;
-        const nextCaret = target.start + inserted.length;
+        pendingCaret.current = target.start + inserted.length;
         onChange(nextValue);
         onMentionAsset(asset.id);
         setRange(null);
-        requestAnimationFrame(() => {
-            const el = textareaRef.current;
-            if (!el) return;
-            el.focus();
-            el.setSelectionRange(nextCaret, nextCaret);
-        });
     };
 
     const triggerMention = () => {
@@ -157,13 +167,9 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
         const end = el.selectionEnd ?? value.length;
         const prefix = start > 0 && !/\s/.test(value[start - 1]) ? " @" : "@";
         const nextValue = `${value.slice(0, start)}${prefix}${value.slice(end)}`;
-        const nextCaret = start + prefix.length;
+        pendingCaret.current = start + prefix.length;
         onChange(nextValue);
-        requestAnimationFrame(() => {
-            el.focus();
-            el.setSelectionRange(nextCaret, nextCaret);
-            syncRange(nextValue, nextCaret);
-        });
+        syncRange(nextValue, start + prefix.length);
     };
 
     const insertMentions = (names: string[]) => {
@@ -175,15 +181,9 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
         const needLeadingSpace = start > 0 && !/\s/.test(value[start - 1]);
         const inserted = `${needLeadingSpace ? " " : ""}${cleanNames.map((name) => `@${name}`).join(" ")} `;
         const nextValue = `${value.slice(0, start)}${inserted}${value.slice(end)}`;
-        const nextCaret = start + inserted.length;
+        pendingCaret.current = start + inserted.length;
         onChange(nextValue);
         setRange(null);
-        requestAnimationFrame(() => {
-            const target = textareaRef.current;
-            if (!target) return;
-            target.focus();
-            target.setSelectionRange(nextCaret, nextCaret);
-        });
     };
 
     useImperativeHandle(ref, () => ({
@@ -193,13 +193,21 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
     }));
 
     const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+        if (event.nativeEvent.isComposing) return;
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && onSubmitShortcut) {
             event.preventDefault();
             setRange(null);
             onSubmitShortcut();
             return;
         }
-        if (!range || !candidates.length) return;
+        if (!range) return;
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            setRange(null);
+            return;
+        }
+        if (!candidates.length) return;
         if (event.key === "ArrowDown") {
             event.preventDefault();
             setActiveIndex((index) => (index + 1) % candidates.length);
@@ -210,9 +218,6 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
             event.preventDefault();
             const picked = candidates[activeIndex] || candidates[0];
             if (picked) insertAsset(picked);
-        } else if (event.key === "Escape") {
-            event.preventDefault();
-            setRange(null);
         }
     };
 
@@ -258,6 +263,8 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
             {/* 原生 textarea：透明文字透出底层方框高亮，100% 保留原生中文输入法、光标、撤销与复制粘贴 */}
             <textarea
                 ref={textareaRef}
+                aria-label={ariaLabel}
+                disabled={disabled}
                 value={value}
                 spellCheck={false}
                 onScroll={syncScroll}
@@ -280,7 +287,9 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
                     onPasteFiles(imageFiles);
                 }}
                 onBlur={() => {
-                    window.setTimeout(() => setRange(null), 160);
+                    window.setTimeout(() => {
+                        if (document.activeElement !== textareaRef.current) setRange(null);
+                    }, 160);
                 }}
                 className={cn(
                     sharedBoxClass,
@@ -288,8 +297,8 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
                 )}
             />
 
-            {range ? (
-                <div className="absolute left-3 top-9 z-30 w-60 overflow-hidden rounded-lg border border-border bg-popover p-1 shadow-xl">
+            {range && !disabled ? (
+                <div className={cn("absolute left-3 z-30 w-60 overflow-hidden rounded-lg border border-border bg-popover p-1 shadow-xl", popupAbove ? "bottom-full" : "top-9")}>
                     <div className="px-2 py-0.5 text-[10px] font-medium text-muted-foreground">选择角色 / 场景 / 道具（回车插入）</div>
                     {candidates.length ? (
                         <div className="thin-scroll max-h-48 overflow-y-auto">
@@ -324,7 +333,7 @@ export const MentionTextarea = forwardRef<MentionTextareaHandle, MentionTextarea
                         </div>
                     ) : (
                         <div className="px-2 py-2.5 text-center text-[11px] text-muted-foreground">
-                            {assets.length ? "没有匹配的设定，请换个关键词" : "请先在「角·场景图库」添加设定"}
+                            {assets.length ? "没有匹配的设定，请换个关键词" : "请先在「资产库」添加人物、场景或道具"}
                         </div>
                     )}
                 </div>

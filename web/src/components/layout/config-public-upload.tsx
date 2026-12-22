@@ -1,8 +1,9 @@
-import { App, Button, Form, Input, Segmented, Switch } from "antd";
+import { App, Button, Form, Input, Select, Switch } from "antd";
 import { CheckCircle2, CloudUpload, Copy, ExternalLink, Wifi } from "lucide-react";
 import { useState } from "react";
 
 import { useCopyText } from "@/hooks/use-copy-text";
+import { imageHosts } from "@/services/api/image-hosts";
 import { clearPublicUploadCache, testPublicUpload } from "@/services/public-upload";
 import { useConfigStore, type PublicUploadConfig, type PublicUploadMode } from "@/stores/use-config-store";
 
@@ -17,6 +18,7 @@ export function ConfigPublicUpload() {
 
     const updateField = <K extends keyof PublicUploadConfig>(key: K, value: PublicUploadConfig[K]) => {
         clearPublicUploadCache();
+        setTestResult(null);
         setTestError("");
         updatePublicUploadConfig(key, value);
     };
@@ -54,16 +56,40 @@ export function ConfigPublicUpload() {
                 </div>
 
                 <div className="mb-4">
-                    <Segmented
+                    <Select<PublicUploadMode>
+                        aria-label="公网图床渠道"
+                        className="w-full"
+                        disabled={testing}
                         value={publicUpload.mode}
-                        onChange={(value) => updateField("mode", value as PublicUploadMode)}
+                        onChange={(value) => updateField("mode", value)}
                         options={[
                             { label: "免费多线路（自动）", value: "auto" },
+                            ...Object.entries(imageHosts).map(([value, label]) => ({ value, label })),
                             { label: "Cloudflare R2 / S3", value: "r2" },
                             { label: "自定义图床接口", value: "custom" },
                         ]}
                     />
                 </div>
+
+                {publicUpload.mode in imageHosts ? (
+                    <div className="mb-3 space-y-3">
+                        <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+                            {publicUpload.mode === "freebeat" ? "Freebeat 先申请上传签名，再将图片上传到 S3。" : "图片将直接上传到所选图床。"}
+                            任何获得链接的人都可以查看图片，请勿上传私密素材。音视频或不支持的格式按下方回退设置处理。
+                        </div>
+                        {publicUpload.mode === "freeimage" ? (
+                            <Form.Item label="FreeImage.host API Key" className="!mb-0" extra="使用自己的图床密钥，保存在本地。未填写时停止上传。">
+                                <Input.Password
+                                    value={publicUpload.freeImageApiKey}
+                                    disabled={testing}
+                                    autoComplete="off"
+                                    placeholder="填写 FreeImage.host API Key"
+                                    onChange={(event) => updateField("freeImageApiKey", event.target.value)}
+                                />
+                            </Form.Item>
+                        ) : null}
+                    </div>
+                ) : null}
 
                 {publicUpload.mode === "auto" ? (
                     <div className="rounded-md border border-border bg-muted/40 p-3 text-xs leading-relaxed text-muted-foreground">
@@ -193,7 +219,7 @@ export function ConfigPublicUpload() {
                     <div className="mt-2 flex items-center justify-between rounded-md border border-border/70 px-3 py-2 text-xs">
                         <div>
                             <div className="font-medium text-foreground">失败时自动回退到免费多线路</div>
-                            <div className="text-muted-foreground">自定义图床偶发超时或报错时自动切到免费图床，避免中断批量生成</div>
+                            <div className="text-muted-foreground">开启后，上传失败的素材会发送到其他免费图床。测试上传只使用当前所选渠道。</div>
                         </div>
                         <Switch checked={publicUpload.fallbackToFree} onChange={(checked) => updateField("fallbackToFree", checked)} />
                     </div>

@@ -7,11 +7,11 @@ import { fitNodeSize, MEDIA_NODE_DISPLAY_EDGE, videoNodeSize } from "@/lib/canva
 import { fetchableMediaUrl } from "@/lib/media-url";
 import { requestEdit, requestGeneration } from "@/services/api/image";
 import { createVideoGenerationTask, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
-import { formatShotDuration, type VideoReverseShot } from "@/services/api/video-reverse";
+import { formatShotDuration, parseTimestampToSeconds, type VideoReverseShot } from "@/services/api/video-reverse";
 import { resolveMediaUrl } from "@/services/file-storage";
 import { imageToDataUrl, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { persistGeneratedImage } from "@/services/public-upload";
-import { buildDefaultAssetPrompt, extractDramaAssets, splitScriptToShots } from "@/pages/comic-drama/comic-drama-ai";
+import { buildDefaultAssetPrompt, extractDramaAssets, matchShotAsset, resolveAssetReferences, splitScriptToShots } from "@/pages/comic-drama/comic-drama-ai";
 import type { AiConfig } from "@/stores/use-config-store";
 import {
     createEmptyEpisode,
@@ -251,16 +251,8 @@ export function fillAssetSourceImagesFromShots(
         if (!lower) return asset;
         const matchedShot = shots.find((shot) => {
             if (!shot.thumbnail?.url) return false;
-            if (asset.kind === "character") {
-                return shot.characters.some((c) => {
-                    const cl = c.trim().toLowerCase();
-                    return cl === lower || cl.includes(lower) || lower.includes(cl);
-                });
-            }
-            if (asset.kind === "scene") {
-                const sl = shot.scene.trim().toLowerCase();
-                return Boolean(sl) && (sl === lower || sl.includes(lower) || lower.includes(sl));
-            }
+            if (asset.kind === "character") return shot.characters.some((c) => c.trim().toLowerCase() === lower);
+            if (asset.kind === "scene") return shot.scene.trim().toLowerCase() === lower;
             return (
                 shot.visualSummary.toLowerCase().includes(lower) ||
                 shot.imagePrompt.toLowerCase().includes(lower)
@@ -442,6 +434,19 @@ export function buildDramaAssetsFromProject(
     return { merged: [...existingAssets, ...added], added, idByReverseAssetId };
 }
 
+function matchReverseAssetIds(project: VideoReverseProject, group: VideoReverseShot[]) {
+    const ids = new Set<string>();
+    for (const shot of group) {
+        for (const name of shot.characters) {
+            const id = matchShotAsset(project.assets, name, "character");
+            if (id) ids.add(id);
+        }
+        const scene = matchShotAsset(project.assets, shot.scene, "scene");
+        if (scene) ids.add(scene);
+    }
+    return Array.from(ids);
+}
+
 export function buildDramaShotsFromEpisode(
     project: VideoReverseProject,
     episode: VideoReverseEpisode,
@@ -450,26 +455,14 @@ export function buildDramaShotsFromEpisode(
     includeThumbnails = true,
 ): ComicDramaShot[] {
     const findAssetIds = (shot: VideoReverseShot) => {
-        const names = [...shot.characters, ...(shot.scene ? [shot.scene] : [])].map((n) => n.trim()).filter(Boolean);
         const ids = new Set<string>();
-        names.forEach((rawName) => {
-            const lower = rawName.toLowerCase();
-            const reverseMatch =
-                project.assets.find((a) => a.name.trim().toLowerCase() === lower) ||
-                project.assets.find((a) => a.name.trim().toLowerCase().includes(lower) || lower.includes(a.name.trim().toLowerCase()));
-            if (reverseMatch) {
-                const mapped = idByReverseAssetId.get(reverseMatch.id);
-                if (mapped) {
-                    ids.add(mapped);
-                    return;
-                }
-            }
-            const replacedName = applyAssetNameMapping(rawName, project.assets).toLowerCase();
-            const dramaMatch =
-                dramaAssets.find((a) => a.name.trim().toLowerCase() === replacedName) ||
-                dramaAssets.find((a) => a.name.trim().toLowerCase().includes(replacedName));
-            if (dramaMatch) ids.add(dramaMatch.id);
-        });
+        const add = (name: string, kind: "character" | "scene") => {
+            const id = matchShotAsset(project.assets, name, kind);
+            const mapped = (id && idByReverseAssetId.get(id)) || matchShotAsset(dramaAssets, applyAssetNameMapping(name, project.assets), kind);
+            if (mapped) ids.add(mapped);
+        };
+        shot.characters.forEach((name) => add(name, "character"));
+        add(shot.scene, "scene");
         return Array.from(ids);
     };
 
@@ -549,27 +542,6 @@ export function composeStoryboardShotsUnderLimit(
         if (currentGroup.length) groups.push(currentGroup);
     }
 
-    const matchReverseAssetIds = (group: VideoReverseShot[]) => {
-        const ids = new Set<string>();
-        const names = new Set<string>();
-        group.forEach((shot) => {
-            shot.characters.forEach((c) => {
-                if (c.trim()) names.add(c.trim());
-            });
-            if (shot.scene.trim()) names.add(shot.scene.trim());
-        });
-        names.forEach((rawName) => {
-            const lower = rawName.toLowerCase();
-            const matched =
-                project.assets.find((a) => a.name.trim().toLowerCase() === lower) ||
-                project.assets.find(
-                    (a) => a.name.trim().toLowerCase().includes(lower) || lower.includes(a.name.trim().toLowerCase()),
-                );
-            if (matched) ids.add(matched.id);
-        });
-        return Array.from(ids);
-    };
-
     const assetDisplayName = (asset: VideoReverseAsset) => asset.targetName?.trim() || asset.name.trim();
     const compactAnchor = (asset: VideoReverseAsset) => {
         const raw = (asset.targetPrompt?.trim() || asset.description?.trim() || asset.prompt?.trim() || "")
@@ -595,7 +567,7 @@ export function composeStoryboardShotsUnderLimit(
         const rawSpan = Math.max(1, endSeconds - startSeconds);
         const targetCap = maxSeconds > 0 ? maxSeconds : 15;
         const durationSeconds = String(Math.max(4, Math.min(targetCap, Math.round(rawSpan))));
-        const assetIds = matchReverseAssetIds(group);
+        const assetIds = matchReverseAssetIds(project, group);
         const assetRefs = assetIds
             .map((id) => project.assets.find((a) => a.id === id))
             .filter((a): a is VideoReverseAsset => Boolean(a));
@@ -773,7 +745,34 @@ export async function extractReverseAssetsFromScript(
     }));
 }
 
-/** 直接按当前剧本与已定制资产生成商业广告级 ≤15s 分镜提示词（自动保留原视频对照与资产关联）。 */
+function sourceSegments(episode: VideoReverseEpisode, script: string, generated: ComicDramaShot[]) {
+    const durationMs = episode.video.durationMs || 0;
+    const timecodes = /((?:\d+:)?\d+:[0-5]\d(?:\.\d+)?)\s*(?:-->|[-–—~～至])\s*((?:\d+:)?\d+:[0-5]\d(?:\.\d+)?)/g;
+    const scenes = Array.from(script.matchAll(timecodes), ([, start, end]) => ({
+        startSeconds: parseTimestampToSeconds(start),
+        endSeconds: parseTimestampToSeconds(end),
+    }));
+    // 仅使用整组有序且一一对应的区间，避免单个坏时间码导致后续镜头错位。
+    const ranges = [scenes, episode.shots || []].find((list) =>
+        list.length === generated.length && list.every(({ startSeconds, endSeconds }, index) =>
+            startSeconds >= (index ? list[index - 1].endSeconds : 0) && endSeconds > startSeconds &&
+            Number.isFinite(endSeconds) && (!durationMs || endSeconds <= durationMs / 1000),
+        ),
+    );
+    if (ranges) return ranges.map(({ startSeconds, endSeconds }) => ({ startSeconds, endSeconds }));
+    if (durationMs <= 0) return [];
+    const total = generated.reduce((sum, shot) => sum + Number(shot.durationSeconds), 0);
+    let elapsed = 0;
+    let endSeconds = 0;
+    return generated.map((shot) => {
+        const startSeconds = endSeconds;
+        elapsed += Number(shot.durationSeconds);
+        endSeconds = Math.round(durationMs * elapsed / total) / 1000;
+        return { startSeconds, endSeconds, estimated: true };
+    });
+}
+
+/** 按项目选择的分镜指令生成片段，保留原视频对照与资产关联。 */
 export async function generateCommercialStoryboardFromScript(
     config: AiConfig,
     project: VideoReverseProject,
@@ -784,59 +783,41 @@ export async function generateCommercialStoryboardFromScript(
     if (!scriptText) throw new Error("请先反推或填写剧本正文");
     const capSeconds = options?.maxSeconds && options.maxSeconds > 0 ? options.maxSeconds : 15;
     const adapter = buildReverseScriptAdapterProject(project, episode, scriptText, capSeconds);
+    // 拆镜时由所选指令决定未设置画风时的默认值，不沿用资产提取的商业画风。
+    adapter.visualStyle = project.visualStyle;
+    adapter.storyboardPreset = project.storyboardPreset;
     const generated = await splitScriptToShots(config, adapter, {
+        originalAssets: project.assets.filter((asset) => asset.targetName?.trim()),
         maxSeconds: capSeconds,
         hint: options?.hint,
         signal: options?.signal,
     });
-    const totalSec = episode.video.durationMs ? episode.video.durationMs / 1000 : 0;
-    const slice = generated.length && totalSec > 0 ? totalSec / generated.length : 0;
+    const segments = sourceSegments(episode, scriptText, generated);
     return generated.map((shot, idx) => ({
         ...shot,
         sourceVideo: episode.video.url
             ? {
                   url: episode.video.url,
                   storageKey: episode.video.storageKey,
-                  ...(slice > 0
-                      ? {
-                            startSeconds: Math.round(idx * slice * 10) / 10,
-                            endSeconds: Math.round(Math.min(totalSec, (idx + 1) * slice) * 10) / 10,
-                        }
-                      : {}),
+                  ...segments[idx],
                   label: `剧本片段 ${idx + 1}`,
               }
             : undefined,
     }));
 }
 
-async function resolveReverseAssetReferences(project: VideoReverseProject, shot: ComicDramaShot): Promise<ReferenceImage[]> {
-    const ids = new Set<string>(shot.assetIds || []);
-    const promptText = shot.videoPrompt || "";
-    project.assets.forEach((asset) => {
-        const newName = asset.targetName?.trim();
-        const oldName = asset.name.trim();
-        if ((newName && promptText.includes(`@${newName}`)) || (oldName && promptText.includes(`@${oldName}`))) {
-            ids.add(asset.id);
-        }
-    });
-
-    const refs: ReferenceImage[] = [];
-    for (const id of ids) {
-        const asset = project.assets.find((a) => a.id === id);
-        if (!asset) continue;
-        const chosen = asset.targetImage || asset.sourceImage;
-        if (!chosen?.url && !chosen?.storageKey) continue;
-        const dataUrl = await imageToDataUrl(chosen);
-        if (!dataUrl) continue;
-        refs.push({
+function resolveReverseAssetReferences(project: VideoReverseProject, shot: ComicDramaShot) {
+    const assets = project.assets.map((asset) => {
+        const image = asset.targetImage || asset.sourceImage;
+        return {
             id: asset.id,
-            name: `${asset.targetName?.trim() || asset.name}.jpg`,
-            type: chosen.mimeType || "image/jpeg",
-            dataUrl,
-            storageKey: chosen.storageKey,
-        });
-    }
-    return refs;
+            name: asset.targetName?.trim() || asset.name,
+            imageUrl: image?.url,
+            storageKey: image?.storageKey,
+            mimeType: image?.mimeType || "image/jpeg",
+        };
+    });
+    return resolveAssetReferences(assets, shot.assetIds);
 }
 
 export async function generateReverseStoryboardVideo(

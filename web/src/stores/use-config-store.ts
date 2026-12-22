@@ -65,10 +65,11 @@ export type WebdavSyncConfig = {
     lastSyncedAt: string;
 };
 
-export type PublicUploadMode = "auto" | "r2" | "custom";
+export type PublicUploadMode = "auto" | "r2" | "custom" | "freebeat" | "freeimage" | "pomf2";
 
 export type PublicUploadConfig = {
     mode: PublicUploadMode;
+    freeImageApiKey: string;
     r2Endpoint: string;
     r2Bucket: string;
     r2AccessKeyId: string;
@@ -182,6 +183,7 @@ export const defaultWebdavSyncConfig: WebdavSyncConfig = {
 
 export const defaultPublicUploadConfig: PublicUploadConfig = {
     mode: "auto",
+    freeImageApiKey: "",
     r2Endpoint: "",
     r2Bucket: "",
     r2AccessKeyId: "",

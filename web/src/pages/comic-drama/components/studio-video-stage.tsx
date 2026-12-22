@@ -113,6 +113,7 @@ export function StudioVideoStage({
     }, [episodeSourceVideo, shot?.sourceVideo]);
     const sourceVideoUrl = effectiveSourceVideo?.url ? fetchableMediaUrl(effectiveSourceVideo.url) : "";
     const hasSourceVideo = Boolean(sourceVideoUrl);
+    const sourceLabel = effectiveSourceVideo?.estimated ? "原片（估算）" : "原片";
     const sourceStart = Math.max(0, effectiveSourceVideo?.startSeconds ?? 0);
     const sourceEnd =
         effectiveSourceVideo?.endSeconds !== undefined && effectiveSourceVideo.endSeconds > sourceStart
@@ -702,7 +703,7 @@ export function StudioVideoStage({
                                     className="max-h-full max-w-full cursor-pointer object-contain"
                                 />
                                 <span className="pointer-events-none absolute top-2 left-2 rounded-md bg-black/65 px-2 py-0.5 font-mono text-[10px] font-medium text-white backdrop-blur-sm">
-                                    原片
+                                    {sourceLabel}
                                     {sourceEnd !== undefined ? ` ${formatTime(sourceStart)}–${formatTime(sourceEnd)}` : ""}
                                 </span>
                                 {showVideo ? (
@@ -813,11 +814,26 @@ export function StudioVideoStage({
                                     className="max-h-full max-w-full cursor-pointer object-contain"
                                 />
                             ) : (
-                                <div className="flex flex-col items-center justify-center gap-2.5 px-5 text-center">
-                                    <div className="flex size-10 items-center justify-center rounded-xl bg-foreground/8 text-muted-foreground">
-                                        <Play className="ml-0.5 size-4 fill-current opacity-65" />
-                                    </div>
-                                    <div className="text-xs font-medium text-muted-foreground">未生成内容</div>
+                                <div className={cn("flex flex-col items-center justify-center gap-2.5 text-center", shot.image?.url ? "size-full pb-2" : "px-5")}>
+                                    {shot.image?.url ? (
+                                        <button
+                                            type="button"
+                                            className="relative min-h-0 w-full flex-1 cursor-zoom-in"
+                                            onClick={() => onOpenLightbox("image", shot.image!.url, `${episodeCode}-片段${shot.sequence} 参考图`)}
+                                        >
+                                            <img src={shot.image.url} className="size-full object-contain" alt="已采用的视频参考图" />
+                                            <span className="absolute bottom-2 left-2 rounded bg-card/90 px-2 py-1 text-xs text-foreground">
+                                                {shot.usePrevLastFrame ? "上一镜尾帧" : "已采用分镜图"}
+                                            </span>
+                                        </button>
+                                    ) : (
+                                        <>
+                                            <div className="flex size-10 items-center justify-center rounded-xl bg-foreground/8 text-muted-foreground">
+                                                <Play className="ml-0.5 size-4 fill-current opacity-65" />
+                                            </div>
+                                            <div className="text-xs font-medium text-muted-foreground">未生成内容</div>
+                                        </>
+                                    )}
                                     <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5 text-xs">
                                         <button
                                             type="button"
@@ -1023,7 +1039,7 @@ export function StudioVideoStage({
             </div>
             {/* 宽屏左右并排同步对比弹窗 */}
             <Modal
-                title={`原片对照 · ${episodeCode} 片段 ${shot?.sequence ?? ""}${sourceEnd !== undefined ? `（原片 ${formatTime(sourceStart)}–${formatTime(sourceEnd)}）` : ""}`}
+                title={`原片对照 · ${episodeCode} 片段 ${shot?.sequence ?? ""}${sourceEnd !== undefined ? `（${sourceLabel} ${formatTime(sourceStart)}–${formatTime(sourceEnd)}）` : ""}`}
                 open={compareModalOpen}
                 onCancel={() => {
                     modalGenVideoRef.current?.pause();
@@ -1063,7 +1079,7 @@ export function StudioVideoStage({
                                 className="max-h-[60vh] w-full cursor-pointer object-contain"
                             />
                             <span className="pointer-events-none absolute top-2.5 left-2.5 rounded-md bg-black/70 px-2 py-0.5 text-xs font-medium text-white">
-                                原片片段{sourceEnd !== undefined ? ` (${formatTime(sourceStart)}–${formatTime(sourceEnd)})` : ""}
+                                {sourceLabel}{sourceEnd !== undefined ? ` (${formatTime(sourceStart)}–${formatTime(sourceEnd)})` : ""}
                             </span>
                             {showVideo ? (
                                 <button

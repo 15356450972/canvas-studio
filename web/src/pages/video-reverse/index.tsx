@@ -955,6 +955,7 @@ export default function VideoReversePage({ mode = "home" }: { mode?: "home" | "w
             script: pkg.episodes[0]?.script || "",
         });
         updateDramaProject(dramaId, {
+            ...(project.storyboardPreset ? { storyboardPreset: project.storyboardPreset } : {}),
             assets: pkg.assets,
             episodes: pkg.episodes,
             activeEpisodeId: pkg.episodes[0]?.id,

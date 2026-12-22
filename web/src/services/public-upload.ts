@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 import { fetchableMediaUrl, isEphemeralMediaUrl, isStablePublicUrl } from "@/lib/media-url";
+import { imageHosts, uploadHostedImage } from "@/services/api/image-hosts";
 import { desktopUploadUrl, isDesktop } from "@/services/desktop";
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob, uploadImage, type UploadedImage } from "@/services/image-storage";
@@ -359,7 +360,7 @@ async function uploadToFreeHosts(blob: Blob, name: string, signal?: AbortSignal)
 function configFingerprint(cfg: PublicUploadConfig) {
     if (cfg.mode === "r2") return `r2:${cfg.r2Endpoint}|${cfg.r2Bucket}|${cfg.r2PublicBaseUrl}|${cfg.r2PathPrefix}|${cfg.r2AccessKeyId}`;
     if (cfg.mode === "custom") return `custom:${cfg.customUploadUrl}|${cfg.customFieldName}|${cfg.customUrlPath}`;
-    return "auto";
+    return cfg.mode;
 }
 
 async function uploadWithConfig(
@@ -371,27 +372,21 @@ async function uploadWithConfig(
     const safeName = safeUploadFileName(name, blob.type);
     const allowFallback = options?.allowFallback ?? cfg.fallbackToFree;
 
-    if (cfg.mode === "r2") {
-        try {
-            const url = await runHostWithRetry(() => uploadToR2(blob, safeName, cfg, options?.signal), options?.signal);
-            return { url, provider: "Cloudflare R2 / S3" };
-        } catch (error) {
-            if (isAbortError(error) || !allowFallback) throw error;
-            return uploadToFreeHosts(blob, safeName, options?.signal);
-        }
+    const mode = cfg.mode;
+    if (mode === "auto") return uploadToFreeHosts(blob, safeName, options?.signal);
+    if (mode === "freeimage" && !cfg.freeImageApiKey.trim()) throw new Error("请先填写 FreeImage.host API Key");
+    try {
+        const url = await runHostWithRetry(() => {
+            if (mode === "r2") return uploadToR2(blob, safeName, cfg, options?.signal);
+            if (mode === "custom") return uploadToCustomEndpoint(blob, safeName, cfg, options?.signal);
+            return uploadHostedImage(mode, blob, cfg.freeImageApiKey, (target, init) => uploadTransportFetch(target, init, options?.signal));
+        }, options?.signal);
+        const provider = mode === "r2" ? "Cloudflare R2 / S3" : mode === "custom" ? "自定义图床" : imageHosts[mode];
+        return { url, provider };
+    } catch (error) {
+        if (isAbortError(error) || !allowFallback) throw error;
+        return uploadToFreeHosts(blob, safeName, options?.signal);
     }
-
-    if (cfg.mode === "custom") {
-        try {
-            const url = await runHostWithRetry(() => uploadToCustomEndpoint(blob, safeName, cfg, options?.signal), options?.signal);
-            return { url, provider: "自定义图床" };
-        } catch (error) {
-            if (isAbortError(error) || !allowFallback) throw error;
-            return uploadToFreeHosts(blob, safeName, options?.signal);
-        }
-    }
-
-    return uploadToFreeHosts(blob, safeName, options?.signal);
 }
 
 /** 文件名会原样进入 multipart，非 ASCII 名会让部分图床返回 500，统一转成安全名。 */

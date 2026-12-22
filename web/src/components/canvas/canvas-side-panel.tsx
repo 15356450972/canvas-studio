@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { App, Dropdown, Empty, Form, Input, Modal, Popconfirm, Select, Spin, Tag } from "antd";
+import { App, Dropdown, Empty, Form, Input, Modal, Popconfirm, Segmented, Select, Spin, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Check, ChevronRight, Download, Eye, FileText, FolderInput, FolderPlus, Image as ImageIcon, LayoutGrid, ListChecks, MoreHorizontal, Music2, PencilLine, Plus, Search, Settings2, Square, Trash2, Type, Video } from "lucide-react";
 import { motion } from "motion/react";
@@ -14,13 +14,15 @@ import { PromptDetailDialog } from "@/pages/prompts/components/prompt-detail-dia
 import { fetchSourcePrompts, type Prompt } from "@/services/api/prompts";
 import { uploadMediaFile } from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
-import { matchesAssetGroup, useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
+import { matchesAssetGroup, useAssetStore, type Asset, type AssetKind, type TextAsset } from "@/stores/use-asset-store";
 import { usePromptSourceStore } from "@/stores/use-prompt-source-store";
 import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
-import type { InsertAssetPayload } from "./asset-picker-modal";
+import { CanvasTextEditor } from "./canvas-text-editor";
+import { canvasAssetSources, useCanvasAssetSource } from "./use-canvas-drama-assets";
+import { AssetPickerModal, buildInsertPayload, type InsertAssetPayload } from "./asset-picker-modal";
 
 const PANEL_MOTION_SECONDS = CANVAS_SIDE_PANEL_MOTION_MS / 1000;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
@@ -313,16 +315,10 @@ const ASSET_GROUPS: { kind: AssetKind; icon: typeof Square }[] = [
     { kind: "text", icon: FileText },
 ];
 
-export function buildInsertPayload(asset: Asset): InsertAssetPayload {
-    if (asset.kind === "text") return { kind: "text", content: asset.data.content, title: asset.title };
-    if (asset.kind === "video") return { kind: "video", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, width: asset.data.width, height: asset.data.height };
-    return { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, title: asset.title };
-}
-
 const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, theme }: { onInsert: (payload: InsertAssetPayload) => void; onInsertMany: (payloads: InsertAssetPayload[]) => Promise<void>; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
-    const assets = useAssetStore((state) => state.assets);
+    const { assets, inDrama, scripts, episodes, source, setSource } = useCanvasAssetSource();
     const addAsset = useAssetStore((state) => state.addAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
     const addGroup = useAssetStore((state) => state.addGroup);
@@ -335,6 +331,8 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, 
     const [groupError, setGroupError] = useState("");
     const [deletingGroup, setDeletingGroup] = useState<string>();
     const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+    const [editingText, setEditingText] = useState<TextAsset | null>(null);
+    const [pickerOpen, setPickerOpen] = useState(false);
     const [uploading, setUploading] = useState(false);
     const [importing, setImporting] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -343,7 +341,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, 
 
     const filtered = useMemo(() => {
         const query = keyword.trim().toLowerCase();
-        return assets.filter((asset) => matchesAssetGroup(asset, groupFilter) && (tagFilter === "all" || (asset.tags || []).includes(tagFilter)) && (!query || [asset.title, ...(asset.tags || [])].join(" ").toLowerCase().includes(query)));
+        return assets.filter((asset) => matchesAssetGroup(asset, groupFilter) && (tagFilter === "all" || (asset.tags || []).includes(tagFilter)) && (!query || [asset.title, ...(asset.tags || []), asset.kind === "text" ? asset.data.content : "", asset.note].join(" ").toLowerCase().includes(query)));
     }, [assets, keyword, tagFilter, groupFilter]);
 
     const groups = useMemo(() => ASSET_GROUPS.map((group) => ({ ...group, items: filtered.filter((asset) => asset.kind === group.kind) })).filter((group) => group.items.length > 0), [filtered]);
@@ -414,9 +412,24 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, 
 
     return (
         <div className="flex h-full flex-col">
+            {source && (
+                <div className="px-3 pb-2">
+                    <Segmented block size="small" className="[&_.ant-segmented-item-label]:!px-0.5 [&_.ant-segmented-item-label]:!text-xs" options={canvasAssetSources} value={source} disabled={uploading || importing} onChange={(next) => {
+                        setSource(next);
+                        setKeyword("");
+                        setGroupFilter(undefined);
+                        setTagFilter("all");
+                        setCollapsed({});
+                    }} />
+                </div>
+            )}
             <div className="flex items-center gap-2 px-3 pb-2 pt-1">
-                <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder={t("canvas.sidePanel.searchAssets")} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
-                <button
+                <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder={scripts ? "搜索脚本" : t("canvas.sidePanel.searchAssets")} title={scripts ? "搜索镜号、标题或台词" : undefined} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
+                {inDrama ? (
+                    <button type="button" onClick={() => setPickerOpen(true)} className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/10">
+                        <ListChecks className="size-3.5" />多选
+                    </button>
+                ) : <button
                     type="button"
                     disabled={uploading}
                     onClick={() => fileInputRef.current?.click()}
@@ -425,22 +438,24 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, 
                 >
                     <Plus className="size-3.5" />
                     {t("canvas.sidePanel.add")}
-                </button>
+                </button>}
                 <input ref={fileInputRef} type="file" accept="image/*,video/*" multiple className="hidden" onChange={(e) => void handleFiles(e.target.files)} />
             </div>
             <div className="@container flex items-center gap-1 px-3 pb-2.5">
-                <AssetGroupSelect className="min-w-20 flex-1" size="small" allowAll value={groupFilter} onChange={setGroupFilter} disabled={uploading} />
+                {scripts ? (
+                    <Select className="min-w-0 flex-1" size="small" aria-label="筛选分集" placeholder="全部分集" allowClear value={groupFilter} options={episodes} onChange={setGroupFilter} />
+                ) : inDrama ? <span className="mr-auto text-xs opacity-70">共 {importableCount} 项</span> : <AssetGroupSelect className="min-w-20 flex-1" size="small" allowAll value={groupFilter} onChange={setGroupFilter} disabled={uploading} />}
                 <Popconfirm title={t("canvas.sidePanel.importToCanvasConfirm", { count: importableCount })} okText={t("canvas.sidePanel.importToCanvas")} cancelText={t("common.cancel")} disabled={uploading || importing || !importableCount} onConfirm={() => void importToCanvas()}>
                     <button type="button" disabled={uploading || importing || !importableCount} className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1 text-xs opacity-75 transition hover:bg-black/5 hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label={t("canvas.sidePanel.importToCanvas")} title={t("canvas.sidePanel.importToCanvasHint")}>
                         <LayoutGrid className="size-3.5" />
-                        <span className="@max-[300px]:hidden">{t("canvas.sidePanel.importToCanvas")}</span>
+                        <span className={scripts ? "" : "@max-[300px]:hidden"}>{scripts ? "导入画布" : t("canvas.sidePanel.importToCanvas")}</span>
                     </button>
                 </Popconfirm>
-                <button type="button" disabled={uploading} onClick={() => { setGroupEditor({ name: "" }); setGroupError(""); }} className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1 text-xs opacity-75 transition hover:bg-black/5 hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label={t("assets.group.create")} title={t("assets.group.create")}>
+                {!inDrama && <button type="button" disabled={uploading} onClick={() => { setGroupEditor({ name: "" }); setGroupError(""); }} className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1 text-xs opacity-75 transition hover:bg-black/5 hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label={t("assets.group.create")} title={t("assets.group.create")}>
                     <FolderPlus className="size-3.5" />
                     <span className="@max-[300px]:hidden">{t("assets.group.create")}</span>
-                </button>
-                {groupFilter ? (
+                </button>}
+                {!inDrama && groupFilter ? (
                     <Dropdown trigger={["click"]} disabled={uploading} menu={{ items: [
                         { key: "rename", icon: <PencilLine className="size-3.5" />, label: t("assets.group.rename"), onClick: () => { setGroupEditor({ name: groupFilter, original: groupFilter }); setGroupError(""); } },
                         { key: "delete", icon: <Trash2 className="size-3.5" />, label: t("assets.group.delete"), danger: true, onClick: () => setDeletingGroup(groupFilter) },
@@ -451,7 +466,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, 
                     </Dropdown>
                 ) : null}
             </div>
-            {allTags.length ? (
+            {!scripts && allTags.length ? (
                 <div className="flex flex-wrap gap-1.5 px-3 pb-2">
                     <Tag.CheckableTag checked={tagFilter === "all"} className={cn("prompt-filter-tag", tagFilter === "all" && "is-active")} onChange={() => setTagFilter("all")}>
                         {t("common.all")}
@@ -477,13 +492,13 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, 
                                     >
                                         <ChevronRight className={cn("size-3.5 transition-transform", !isCollapsed && "rotate-90")} />
                                         <group.icon className="size-3.5" />
-                                        <span>{t(`assets.kinds.${group.kind}`)}</span>
+                                        <span>{scripts ? "分镜脚本" : t(`assets.kinds.${group.kind}`)}</span>
                                         <span className="opacity-50">{group.items.length}</span>
                                     </button>
                                     {isCollapsed ? null : (
-                                        <div className="grid grid-cols-3 gap-2 px-1 pb-2.5 pt-1">
+                                        <div className={cn("grid px-1 pb-2.5 pt-1", group.kind === "text" ? "grid-cols-1 divide-y divide-current/10" : "grid-cols-3 gap-2")}>
                                             {group.items.map((asset) => (
-                                                <AssetCard key={asset.id} asset={asset} theme={theme} onInsert={() => onInsert(buildInsertPayload(asset))} onRemove={() => (removeAsset(asset.id), message.success(t("canvas.sidePanel.assetRemoved")))} />
+                                                <AssetCard key={asset.id} asset={asset} theme={theme} onEdit={setEditingText} onInsert={() => onInsert(buildInsertPayload(asset))} onRemove={inDrama ? undefined : () => (removeAsset(asset.id), message.success(t("canvas.sidePanel.assetRemoved")))} />
                                             ))}
                                         </div>
                                     )}
@@ -492,9 +507,11 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, 
                         })}
                     </div>
                 ) : (
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("canvas.sidePanel.noAssets")} className="pt-16" />
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={scripts ? (assets.length ? "没有匹配的分镜" : "在分集视频中填写镜头脚本后，这里会自动显示") : t("canvas.sidePanel.noAssets")} className="pt-16" />
                 )}
             </div>
+            {editingText && <CanvasTextEditor asset={editingText} inDrama={inDrama} onClose={() => setEditingText(null)} />}
+            <AssetPickerModal open={pickerOpen} defaultTab={source} scriptFilter={scripts ? { episode: groupFilter, keyword } : undefined} onInsert={onInsert} onInsertMany={onInsertMany} onClose={() => setPickerOpen(false)} />
             <Modal title={t(groupEditor?.original ? "assets.group.rename" : "assets.group.create")} open={Boolean(groupEditor)} onCancel={() => setGroupEditor(null)} onOk={saveGroup} okText={t("common.save")} cancelText={t("common.cancel")} destroyOnHidden>
                 <Form layout="vertical" requiredMark={false}>
                     <Form.Item label={t("assets.group.name")} validateStatus={groupError ? "error" : undefined} help={groupError || undefined}>
@@ -515,12 +532,14 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ onInsert, onInsertMany, 
     );
 });
 
-function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: CanvasTheme; onInsert: () => void; onRemove: () => void }) {
+function AssetCard({ asset, theme, onInsert, onRemove, onEdit }: { asset: Asset; theme: CanvasTheme; onEdit: (asset: TextAsset) => void; onInsert: () => void; onRemove?: () => void }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const groups = useAssetGroups();
     const moveAssets = useAssetStore((state) => state.moveAssets);
     const currentGroup = asset.group?.trim() || "";
+    const isText = asset.kind === "text";
+    const tool = "grid size-6 shrink-0 cursor-pointer place-items-center rounded-md opacity-65 hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10";
     return (
         <div
             draggable
@@ -529,14 +548,34 @@ function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: 
                 event.dataTransfer.setData(ASSET_DRAG_MIME, asset.id);
                 event.dataTransfer.setData("text/plain", asset.title);
             }}
-            className="group flex cursor-grab flex-col active:cursor-grabbing"
+            className="group flex min-w-0 cursor-grab flex-col active:cursor-grabbing"
         >
             <div
-                className="relative aspect-square overflow-hidden rounded-lg border transition duration-200 hover:shadow-md"
-                style={{ borderColor: theme.node.stroke, background: asset.kind === "text" ? theme.node.panel : "transparent" }}
+                className={isText ? "relative py-2.5" : "relative aspect-square overflow-hidden rounded-lg border transition duration-200 hover:shadow-md"}
+                style={{ borderColor: theme.node.stroke }}
             >
-                <AssetCover asset={asset} />
-                <Dropdown trigger={["click"]} placement="bottomRight" menu={{
+                {isText ? (
+                    <button
+                        type="button"
+                        onClick={() => onEdit(asset)}
+                        aria-label={`编辑文本 ${asset.title}`}
+                        className="block w-full cursor-pointer rounded-md px-1 text-left hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                        <span className="flex items-start gap-1.5 pr-14">
+                            {!onRemove && <span className="shrink-0 text-[11px] leading-5 text-primary">{asset.tags[0]}</span>}
+                            <span className="break-all text-[13px] font-medium leading-5">{asset.title}</span>
+                        </span>
+                        <span className={cn("mt-1 line-clamp-2 break-all text-xs leading-5 opacity-65", onRemove && "pr-14")}>
+                            {(!onRemove && asset.note) || asset.data.content}
+                        </span>
+                        {!onRemove && asset.metadata?.shotId && Array.isArray(asset.metadata.referenceIds) ? (
+                            <span className="mt-1 block text-[11px] text-muted-foreground">
+                                {asset.metadata.referenceIds.length ? `插入时附带 ${asset.metadata.referenceIds.length} 张设定图` : "仅文本"} · 点击编辑 @ 引用
+                            </span>
+                        ) : null}
+                    </button>
+                ) : <AssetCover asset={asset} />}
+                {onRemove && <Dropdown trigger={["click"]} placement="bottomRight" menu={{
                     selectedKeys: [currentGroup ? `group:${currentGroup}` : "ungrouped"],
                     items: [{ type: "group", label: t("assets.group.move"), children: [
                         { key: "ungrouped", label: t("assets.group.ungrouped"), disabled: !currentGroup },
@@ -548,20 +587,26 @@ function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: 
                         message.success(t("assets.group.moved", { count: 1 }));
                     },
                 }}>
-                    <button type="button" draggable={false} onPointerDown={(event) => event.stopPropagation()} onDragStart={(event) => { event.preventDefault(); event.stopPropagation(); }} className="absolute right-1 top-1 z-10 grid size-6 place-items-center rounded-md opacity-0 transition-opacity hover:bg-black/15 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100" style={{ color: theme.node.text }} aria-label={t("assets.group.move")} title={t("assets.group.move")}>
+                    <button type="button" draggable={false} onPointerDown={(event) => event.stopPropagation()} onDragStart={(event) => { event.preventDefault(); event.stopPropagation(); }} className={isText ? cn(tool, "absolute right-7 top-9") : "absolute right-1 top-1 z-10 grid size-6 place-items-center rounded-md opacity-0 transition-opacity hover:bg-black/15 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"} style={{ color: theme.node.text }} aria-label={t("assets.group.move")} title={t("assets.group.move")}>
                         <FolderInput className="size-3" />
                     </button>
-                </Dropdown>
-                <div className="absolute inset-0 flex items-center justify-center gap-1.5 opacity-0 transition duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+                </Dropdown>}
+                <div className={isText ? "absolute right-0 top-2 flex gap-0.5" : "absolute inset-0 flex items-center justify-center gap-1.5 opacity-0 transition duration-200 group-hover:opacity-100 group-focus-within:opacity-100"}>
+                    {isText && (
+                        <button type="button" onClick={() => onEdit(asset)} className={tool} title="编辑文本" aria-label="编辑文本">
+                            <PencilLine className="size-3.5" />
+                        </button>
+                    )}
                     <button
                         type="button"
                         onClick={onInsert}
-                        className="grid size-7 place-items-center rounded-full bg-white/90 text-stone-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-stone-900 dark:bg-black/65 dark:text-stone-100 dark:hover:bg-black/85"
+                        title={t("canvas.sidePanel.inserted")}
+                        className={isText ? tool : "grid size-7 place-items-center rounded-full bg-white/90 text-stone-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-stone-900 dark:bg-black/65 dark:text-stone-100 dark:hover:bg-black/85"}
                         aria-label={t("canvas.sidePanel.inserted")}
                     >
                         <Plus className="size-3.5" />
                     </button>
-                    <Popconfirm title={t("canvas.sidePanel.removeAssetTitle")} okText={t("canvas.sidePanel.remove")} cancelText={t("common.cancel")} okButtonProps={{ danger: true }} onConfirm={onRemove}>
+                    {onRemove && <Popconfirm title={t("canvas.sidePanel.removeAssetTitle")} okText={t("canvas.sidePanel.remove")} cancelText={t("common.cancel")} okButtonProps={{ danger: true }} onConfirm={onRemove}>
                         <button
                             type="button"
                             className="grid size-7 place-items-center rounded-full bg-white/90 text-stone-700 shadow-sm backdrop-blur transition hover:bg-white hover:text-red-500 dark:bg-black/65 dark:text-stone-100 dark:hover:bg-black/85 dark:hover:text-red-400"
@@ -569,19 +614,18 @@ function AssetCard({ asset, theme, onInsert, onRemove }: { asset: Asset; theme: 
                         >
                             <Trash2 className="size-3.5" />
                         </button>
-                    </Popconfirm>
+                    </Popconfirm>}
                 </div>
             </div>
-            <span className="mt-1 truncate text-center text-[11px] leading-tight opacity-70" title={asset.title}>
+            {!isText && <span className="mt-1 truncate text-center text-[11px] leading-tight opacity-70" title={asset.title}>
                 {asset.title}
-            </span>
+            </span>}
         </div>
     );
 }
 
-function AssetCover({ asset }: { asset: Asset }) {
+function AssetCover({ asset }: { asset: Exclude<Asset, TextAsset> }) {
     // draggable={false} keeps the browser's native image drag from hijacking the card's own drag payload.
-    if (asset.kind === "text") return <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{asset.data.content}</div>;
     if (asset.kind === "video") {
         if (asset.coverUrl) return <img src={asset.coverUrl} alt="" draggable={false} className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" />;
         return <video src={`${asset.data.url}#t=0.1`} muted playsInline preload="metadata" className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" />;

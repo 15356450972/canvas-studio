@@ -8,7 +8,7 @@ import type {
     VideoReverseShot,
     VideoReverseTransport,
 } from "@/services/api/video-reverse";
-import type { ComicDramaAssetKind, ComicDramaShot } from "@/stores/use-comic-drama-store";
+import type { ComicDramaAssetKind, ComicDramaShot, StoryboardPreset } from "@/stores/use-comic-drama-store";
 
 export type VideoReverseStatus = "idle" | "analyzing" | "success" | "error";
 
@@ -83,6 +83,7 @@ export type VideoReverseProject = {
     videoResolution?: string;
     videoMode?: "reference" | "frames";
     storyboardMaxSeconds?: number;
+    storyboardPreset?: StoryboardPreset;
     transport: VideoReverseTransport;
     activeEpisodeId?: string;
     episodes: VideoReverseEpisode[];

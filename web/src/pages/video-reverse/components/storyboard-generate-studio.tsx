@@ -10,7 +10,7 @@ import {
     Trash2,
     Video,
 } from "lucide-react";
-import { App, Button, Checkbox, Empty, Modal, Popover, Select, Tooltip } from "antd";
+import { App, Button, Checkbox, Empty, Modal, Popover, Segmented, Select, Tooltip } from "antd";
 
 import { ModelPicker } from "@/components/model-picker";
 import { useCopyText } from "@/hooks/use-copy-text";
@@ -18,10 +18,11 @@ import { StudioTimelineStrip } from "@/pages/comic-drama/components/studio-timel
 import { StudioVideoStage } from "@/pages/comic-drama/components/studio-video-stage";
 import { isVideoTaskFailed } from "@/services/api/video";
 import { formatTimestamp } from "@/services/api/video-reverse";
-import type { ComicDramaShot, ComicDramaVideoMedia } from "@/stores/use-comic-drama-store";
+import { STORYBOARD_PRESET_OPTIONS, type ComicDramaShot, type ComicDramaVideoMedia, type StoryboardPreset } from "@/stores/use-comic-drama-store";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import {
     useVideoReverseStore,
+    type VideoReverseAsset,
     type VideoReverseEpisode,
     type VideoReverseProject,
 } from "@/stores/use-video-reverse-store";
@@ -69,6 +70,8 @@ export function StoryboardGenerateStudio({ project, episode, onGoToScript, onGoT
 
     const shots = episode?.storyboardShots || [];
     const maxSeconds = episode?.storyboardMaxSeconds ?? project.storyboardMaxSeconds ?? 15;
+    const preset: StoryboardPreset = project.storyboardPreset ?? "commercial";
+    const presetLabel = preset === "quiet" ? "安静指令" : "商业级";
     const videoModel = project.videoModel || config.videoModel || config.model || "";
     const videoResolution = project.videoResolution || config.vquality || "720";
     const videoMode = project.videoMode || "reference";
@@ -185,7 +188,7 @@ export function StoryboardGenerateStudio({ project, episode, onGoToScript, onGoT
                     ),
                 }));
                 setActiveShotId(nextShots[0]?.id || "");
-                message.success(`已按剧本生成 ${nextShots.length} 段商业广告级 ≤${maxSeconds || 15}s 分镜提示词`);
+                message.success(`已按剧本用「${presetLabel}」生成 ${nextShots.length} 段 ≤${maxSeconds || 15}s 分镜提示词`);
             } catch (error) {
                 message.error(error instanceof Error ? error.message : "按剧本生成分镜失败");
             } finally {
@@ -409,16 +412,28 @@ export function StoryboardGenerateStudio({ project, episode, onGoToScript, onGoT
         );
     }
 
+    const presetSelector = (
+        <Segmented<StoryboardPreset>
+            aria-label="分镜指令"
+            size="small"
+            disabled={generatingFromScript}
+            options={STORYBOARD_PRESET_OPTIONS}
+            value={preset}
+            onChange={(storyboardPreset) => updateProject(project.id, { storyboardPreset })}
+        />
+    );
+
     if (!episode.shots.length && !shots.length) {
         return (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
                 <Empty
                     description={
                         episode.script?.trim()
-                            ? `${episode.title} 已有剧本，可直接按剧本生成商业级 ≤15s 分镜提示词`
+                            ? `${episode.title} 已有剧本，选择分镜指令后即可生成分镜提示词`
                             : `${episode.title} 尚未反推剧本或逐镜拉片，暂无法合成分镜描述词`
                     }
                 />
+                {episode.script?.trim() ? presetSelector : null}
                 <div className="flex flex-wrap items-center justify-center gap-2">
                     {episode.script?.trim() ? (
                         <Button
@@ -427,7 +442,7 @@ export function StoryboardGenerateStudio({ project, episode, onGoToScript, onGoT
                             icon={<Sparkles className="size-3.5" />}
                             onClick={() => rebuildFromScript(false)}
                         >
-                            按剧本生成商业级 ≤15s 分镜
+                            按剧本生成 ≤{maxSeconds || 15}s {presetLabel}分镜
                         </Button>
                     ) : (
                         <Button type="primary" onClick={onGoToScript}>
@@ -443,7 +458,7 @@ export function StoryboardGenerateStudio({ project, episode, onGoToScript, onGoT
     const readyVideoCount = shots.filter((s) => Boolean(s.video?.url)).length;
     const episodeCode = `EP${String(episode.number).padStart(2, "0")}`;
     const boundAssets = activeShot
-        ? project.assets.filter((a) => activeShot.assetIds.includes(a.id))
+        ? activeShot.assetIds.map((id) => project.assets.find((a) => a.id === id)).filter((a): a is VideoReverseAsset => Boolean(a))
         : [];
 
     return (
@@ -472,21 +487,24 @@ export function StoryboardGenerateStudio({ project, episode, onGoToScript, onGoT
                         </Tooltip>
                     ) : null}
                     {episode.script?.trim() ? (
-                        <Tooltip title="基于「剧本」页改写后的剧本与已定制角色/音色，AI 生成商业广告级 ≤15s 分镜提示词">
-                            <button
-                                type="button"
-                                disabled={generatingFromScript}
-                                onClick={() => rebuildFromScript(true)}
-                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-primary transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/10"
-                            >
-                                {generatingFromScript ? (
-                                    <LoaderCircle className="size-3.5 animate-spin" />
-                                ) : (
-                                    <Sparkles className="size-3.5" />
-                                )}
-                                <span>按剧本生成</span>
-                            </button>
-                        </Tooltip>
+                        <>
+                            {presetSelector}
+                            <Tooltip title={`基于「剧本」页改写后的剧本与已定制角色/音色，按「${presetLabel}」AI 生成 ≤${maxSeconds || 15}s 分镜提示词`}>
+                                <button
+                                    type="button"
+                                    disabled={generatingFromScript}
+                                    onClick={() => rebuildFromScript(true)}
+                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-primary transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/10"
+                                >
+                                    {generatingFromScript ? (
+                                        <LoaderCircle className="size-3.5 animate-spin" />
+                                    ) : (
+                                        <Sparkles className="size-3.5" />
+                                    )}
+                                    <span>按剧本生成</span>
+                                </button>
+                            </Tooltip>
+                        </>
                     ) : null}
                     <span className="font-mono text-[11px] text-muted-foreground">
                         共 {shots.length} 段 · 已出片 {readyVideoCount}/{shots.length}
@@ -549,8 +567,8 @@ export function StoryboardGenerateStudio({ project, episode, onGoToScript, onGoT
                                         />
                                         {activeShot.sourceVideo?.endSeconds !== undefined ? (
                                             <span className="hidden shrink-0 rounded bg-muted px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground sm:inline">
-                                                原片 {formatTimestamp(activeShot.sourceVideo.startSeconds || 0).slice(3, 10)}–
-                                                {formatTimestamp(activeShot.sourceVideo.endSeconds).slice(3, 10)}
+                                                原片{activeShot.sourceVideo.estimated ? "（估算）" : ""} {formatTimestamp(activeShot.sourceVideo.startSeconds || 0)}–
+                                                {formatTimestamp(activeShot.sourceVideo.endSeconds)}
                                             </span>
                                         ) : null}
                                     </div>

@@ -6,11 +6,10 @@ import {
     BookOpen,
     Check,
     ChevronRight,
+    Clapperboard,
     Download,
-    Expand,
     FileSpreadsheet,
     Film,
-    FolderPlus,
     ImagePlus,
     Layers,
     LayoutGrid,
@@ -23,6 +22,7 @@ import {
     PlayCircle,
     Plus,
     ScanSearch,
+    Search,
     Settings2,
     SlidersHorizontal,
     Sparkles,
@@ -33,7 +33,7 @@ import {
     Users,
     Wand2,
 } from "lucide-react";
-import { App, Button, Empty, Input, InputNumber, Modal, Popover, Segmented, Select, Tooltip } from "antd";
+import { App, Button, Dropdown, Empty, Input, InputNumber, Modal, Popover, Segmented, Select, Tooltip } from "antd";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasImageSettingsPopover } from "@/components/canvas/canvas-image-settings-popover";
@@ -43,10 +43,12 @@ import { cn } from "@/lib/utils";
 import { isVideoTaskFailed } from "@/services/api/video";
 import { uploadImage } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { sendDramaToCanvas } from "./drama-canvas";
+import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useConfigStore, useEffectiveConfig, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import {
+    STORYBOARD_PRESET_OPTIONS,
     VISUAL_STYLE_PRESETS,
     createEmptyEpisode,
     createEmptyShot,
@@ -60,37 +62,40 @@ import {
     type ComicDramaAsset,
     type ComicDramaAssetKind,
     type ComicDramaShot,
+    type ComicDramaProject,
+    type ComicDramaAspectRatio,
     type ComicDramaVideoMedia,
+    type StoryboardPreset,
 } from "@/stores/use-comic-drama-store";
 import {
     buildCanvasFromDramaAsset,
     buildCanvasFromDramaProject,
     collectShotAssetIds,
-    expandDramaScript,
     exportDramaShotSheet,
     exportDramaVideosZip,
     extractDramaAssets,
     generateDramaAssetImage,
+    generateShotKeyframeImage,
     generateShotVideo,
     hydrateComicDramaProjectMedia,
     resumeShotVideoTask,
     splitScriptToShots,
 } from "./comic-drama-ai";
+import { StudioAssetCard, assetKinds } from "./components/studio-asset-card";
 import { StudioAssetEditorModal } from "./components/studio-asset-editor-modal";
+import { newDramaAssets } from "./creative-assistant";
+import { StudioScriptWorkspace } from "./components/studio-script-workspace";
 import { StudioEpisodesView } from "./components/studio-episodes-view";
 import { StudioReferencePanel } from "./components/studio-reference-panel";
 import { StudioSequencePreviewModal } from "./components/studio-sequence-preview-modal";
 import { StudioShotInspector } from "./components/studio-shot-inspector";
+import { StudioStoryboardPreview } from "./components/studio-storyboard-preview";
 import { StudioTimelineStrip } from "./components/studio-timeline-strip";
 import { StudioVideoStage } from "./components/studio-video-stage";
 
-type StageKey = "script" | "assets" | "episodes" | "shots";
+type StageKey = NonNullable<ComicDramaProject["lastStage"]>;
 
-const ASSET_KIND_META: Record<ComicDramaAssetKind, { label: string; badgeClass: string }> = {
-    character: { label: "人物", badgeClass: "bg-teal-50 text-teal-700 ring-teal-200/80 dark:bg-teal-500/15 dark:text-teal-300 dark:ring-teal-400/25" },
-    scene: { label: "场景", badgeClass: "bg-sky-50 text-sky-700 ring-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-400/25" },
-    prop: { label: "道具", badgeClass: "bg-amber-50 text-amber-700 ring-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-400/25" },
-};
+const assetTypes = Object.keys(assetKinds) as ComicDramaAssetKind[];
 
 const BATCH_CONCURRENCY_KEY = "miaowu-drama:batch-concurrency";
 const DEFAULT_BATCH_CONCURRENCY = 30;
@@ -123,7 +128,6 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const addAsset = useAssetStore((state) => state.addAsset);
-    const importCanvasProject = useCanvasStore((state) => state.importProject);
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
 
@@ -141,13 +145,16 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         return projects.find((item) => item.id === activeProjectId) || projects[0] || null;
     }, [activeProjectId, projects, routeProjectId]);
 
-    const [stage, setStage] = useState<StageKey>("episodes");
+    const stage = project?.lastStage ?? "episodes";
+    const setStage = (lastStage: StageKey) => {
+        if (project && lastStage !== stage) updateProject(project.id, { lastStage });
+    };
     const [activeShotId, setActiveShotId] = useState<string>("");
     const [assetPanelOpen, setAssetPanelOpen] = useState(true);
+    const [storyboardOpen, setStoryboardOpen] = useState(false);
     const [sequencePreviewOpen, setSequencePreviewOpen] = useState(false);
 
     const [assetFilter, setAssetFilter] = useState<"all" | ComicDramaAssetKind>("all");
-    const [scriptLoading, setScriptLoading] = useState(false);
     const [extractLoading, setExtractLoading] = useState(false);
     const [splitModalOpen, setSplitModalOpen] = useState(false);
     const [splitLoading, setSplitLoading] = useState(false);
@@ -168,16 +175,28 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
     };
     const [previewMedia, setPreviewMedia] = useState<{ kind: "image" | "video"; url: string; title: string } | null>(null);
     const [pickerAssetId, setPickerAssetId] = useState<string | null>(null);
-    const [assetEditor, setAssetEditor] = useState<{ open: boolean; asset: ComicDramaAsset | null; defaultKind: ComicDramaAssetKind }>({
+    const [assetEditor, setAssetEditor] = useState<{ open: boolean; asset: ComicDramaAsset | null; defaultKind: ComicDramaAssetKind; referenceFiles?: File[] }>({
         open: false,
         asset: null,
         defaultKind: "character",
     });
+    const [assetSearch, setAssetSearch] = useState("");
+    const [assetEpisode, setAssetEpisode] = useState("all");
+    const [assetStatus, setAssetStatus] = useState("all");
+    const importKind = useRef<ComicDramaAssetKind>("character");
+    const importImages = useRef<HTMLInputElement>(null);
+
+    const resetAssetFilters = () => {
+        setAssetSearch("");
+        setAssetEpisode("all");
+        setAssetStatus("all");
+        setAssetFilter("all");
+    };
+    useEffect(resetAssetFilters, [project?.id]);
     const [createModalOpen, setCreateModalOpen] = useState(false);
     const [newProjectTitle, setNewProjectTitle] = useState("");
     const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
 
-    const scriptFileRef = useRef<HTMLInputElement>(null);
     const assetUploadIdRef = useRef<string | null>(null);
     const assetUploadRef = useRef<HTMLInputElement>(null);
     const batchAbortRef = useRef<AbortController | null>(null);
@@ -226,7 +245,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
 
     // 键盘 ← / → 切换镜头（不干扰输入框编辑）
     useEffect(() => {
-        if (stage !== "shots" || !project?.shots.length) return;
+        if (stage !== "shots" || !project?.shots.length || storyboardOpen || sequencePreviewOpen) return;
         const onKeyDown = (event: KeyboardEvent) => {
             const target = event.target as HTMLElement | null;
             if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable)) return;
@@ -240,7 +259,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [activeShotIndex, project?.shots, stage]);
+    }, [activeShotIndex, project?.shots, stage, storyboardOpen, sequencePreviewOpen]);
 
     const stats = useMemo(() => {
         const assets = project?.assets || [];
@@ -279,9 +298,8 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
 
     const handleCreateProject = () => {
         const finalTitle = newProjectTitle.trim() || `漫剧项目 ${projects.length + 1}`;
-        const id = createProject({ title: finalTitle });
+        const id = createProject({ title: finalTitle, lastStage: "script" });
         setCreateModalOpen(false);
-        setStage("episodes");
         setActiveProjectId(id);
         navigate(`/comic-drama/${id}`);
     };
@@ -297,7 +315,6 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
 
     const openDramaProject = (id: string) => {
         setActiveProjectId(id);
-        setStage("episodes");
         navigate(`/comic-drama/${id}`);
     };
 
@@ -305,9 +322,12 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         if (!project) return;
         const target = episodes.find((ep) => ep.id === episodeId) || episodes[0];
         if (!target) return;
-        mutateProject(project.id, (current) => withActiveEpisode(current, target.id));
+        mutateProject(project.id, (current) => ({
+            ...withActiveEpisode(current, target.id),
+            ...(nextStage && { lastStage: nextStage }),
+            ...(nextStage === "script" && { scriptSection: "script" as const }),
+        }));
         setActiveShotId(target.shots[0]?.id || "");
-        if (nextStage) setStage(nextStage);
     };
 
     const handleAddEpisode = (openAfter = false) => {
@@ -387,6 +407,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                     return {
                         ...current,
                         episodes: kept,
+                        assets: current.assets.map((asset) => asset.episodeIds?.length ? { ...asset, episodeIds: asset.episodeIds.filter((id) => !idSet.has(id)) } : asset),
                         activeEpisodeId: nextActiveId,
                     };
                 });
@@ -411,42 +432,18 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         });
     };
 
-    const handleExpandScript = async () => {
-        if (!project || !ensureAiReady("text")) return;
-        if (!project.script.trim()) return message.warning("请先写一句灵感创意或粘贴小说片段");
-        setScriptLoading(true);
-        try {
-            const expanded = await expandDramaScript(effectiveConfig, project, project.script);
-            updateProject(project.id, { script: expanded });
-            message.success("已完成剧本扩写");
-        } catch (error) {
-            const msg = error instanceof Error ? error.message : "剧本扩写失败";
-            message.error(msg);
-        } finally {
-            setScriptLoading(false);
-        }
-    };
-
-    const handleImportScriptFile = async (file?: File) => {
-        if (!project || !file) return;
-        const text = await file.text();
-        updateProject(project.id, { script: text });
-        message.success(`已导入剧本：${file.name}`);
-    };
-
     const handleExtractAssets = async () => {
         if (!project || !ensureAiReady("text")) return;
         if (!project.script.trim()) return message.warning("请先填写剧本或小说内容");
         setExtractLoading(true);
         try {
             const extracted = await extractDramaAssets(effectiveConfig, project);
-            mutateProject(project.id, (current) => {
-                const existingNames = new Set(current.assets.map((item) => item.name.trim().toLowerCase()));
-                const added = extracted.filter((item) => !existingNames.has(item.name.trim().toLowerCase()));
-                return { ...current, assets: [...current.assets, ...added] };
-            });
+            const added = newDramaAssets(getLatestProject(project.id)?.assets || [], extracted);
+            if (added.length) mutateProject(project.id, (current) => ({ ...current, assets: [...current.assets, ...added] }));
+            resetAssetFilters();
             setStage("assets");
-            message.success(`已提取 ${extracted.length} 项角色与场景设定`);
+            if (added.length) message.success(`已新增 ${added.length} 项资产`);
+            else message.info("提取到的资产都已存在");
         } catch (error) {
             const msg = error instanceof Error ? error.message : "提取设定失败";
             message.error(msg);
@@ -465,7 +462,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
     const runSingleAssetImage = async (projectId: string, assetId: string, signal?: AbortSignal) => {
         const currentProject = getLatestProject(projectId);
         const asset = currentProject?.assets.find((item) => item.id === assetId);
-        if (!currentProject || !asset) return;
+        if (!currentProject || !asset || asset.status === "loading") return;
         patchAsset(projectId, assetId, { status: "loading", error: undefined });
         try {
             const uploaded = await generateDramaAssetImage(effectiveConfig, currentProject, asset, signal);
@@ -480,6 +477,10 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                 mimeType: uploaded.mimeType,
             });
         } catch (error) {
+            if (signal?.aborted) {
+                patchAsset(projectId, assetId, {status: asset.imageUrl ? "success" : "idle", error: undefined});
+                throw error;
+            }
             const msg = error instanceof Error ? error.message : "设定图生成失败";
             patchAsset(projectId, assetId, { status: "error", error: msg });
             throw error;
@@ -497,14 +498,14 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
 
     const handleBatchAssetImages = async () => {
         if (!project || !ensureAiReady("image")) return;
-        const targets = project.assets.filter((item) => !item.imageUrl);
-        if (!targets.length) return message.info("所有设定都已生成参考图");
+        const targets = pendingAssets;
+        if (!targets.length) return message.info("当前筛选下没有需要生成的设定图");
         const controller = new AbortController();
         batchAbortRef.current = controller;
         let done = 0;
         let failed = 0;
         let running = 0;
-        const syncLabel = () => setBatchLabel(`定妆图 ${done + failed}/${targets.length} · 并发 ${running}`);
+        const syncLabel = () => setBatchLabel(`设定图 ${done + failed}/${targets.length} · 并发 ${running}`);
         syncLabel();
         try {
             await runWithConcurrency(targets, batchConcurrency, controller.signal, async (asset) => {
@@ -520,7 +521,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                     syncLabel();
                 }
             });
-            message.success(`设定图批量完成：成功 ${done} 项${failed ? `，失败 ${failed} 项` : ""}`);
+            message.success(`设定图批量${controller.signal.aborted ? "已停止" : "完成"}：成功 ${done} 项${failed ? `，失败 ${failed} 项` : ""}`);
         } finally {
             batchAbortRef.current = null;
             setBatchLabel("");
@@ -541,7 +542,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                 height: uploaded.height,
                 mimeType: uploaded.mimeType,
             });
-            message.success("已上传参考图");
+            message.success("已更新设定图");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "上传图片失败");
         }
@@ -549,18 +550,23 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
 
     const handleQuickUploadAssets = async (kind: ComicDramaAssetKind, files: File[]) => {
         if (!project || !files.length) return;
+        const shotId = stage === "shots" ? activeShot?.id : undefined;
         try {
             const createdList: ComicDramaAsset[] = [];
+            const names = new Set(project.assets.filter((a) => a.kind === kind).map((a) => a.name.toLowerCase()));
             for (const file of files) {
                 const uploaded = await uploadImage(file);
                 const cleanName =
                     file.name.replace(/\.[^.]+$/, "").replace(/[@\s]+/g, "").slice(0, 16) ||
-                    `新${ASSET_KIND_META[kind].label}${project.assets.length + createdList.length + 1}`;
+                    `新${assetKinds[kind].label}${project.assets.length + createdList.length + 1}`;
+                let name = cleanName;
+                for (let i = 2; names.has(name.toLowerCase()); i++) name = `${cleanName}_${i}`;
+                names.add(name.toLowerCase());
                 createdList.push({
                     id: nanoid(),
                     kind,
-                    name: cleanName,
-                    description: "本地上传参考图",
+                    name,
+                    description: "",
                     prompt: "",
                     status: "success",
                     imageUrl: uploaded.url,
@@ -574,19 +580,15 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
             mutateProject(project.id, (current) => ({
                 ...current,
                 assets: [...current.assets, ...createdList],
-                shots: activeShot
-                    ? current.shots.map((item) =>
-                          item.id === activeShot.id
-                              ? { ...item, assetIds: Array.from(new Set([...item.assetIds, ...createdList.map((a) => a.id)])) }
-                              : item,
-                      )
+                shots: shotId
+                    ? current.shots.map((item) => item.id === shotId ? { ...item, assetIds: [...item.assetIds, ...createdList.map((a) => a.id)] } : item)
                     : current.shots,
             }));
-            if (createdList.length === 1) {
-                message.success(`已添加参考图「${createdList[0].name}」并关联到当前镜头`);
-            } else {
-                message.success(`已批量添加 ${createdList.length} 张参考图并关联到当前镜头`);
+            if (stage === "assets") {
+                resetAssetFilters();
+                setAssetFilter(kind);
             }
+            message.success(`已添加 ${createdList.length} 项${assetKinds[kind].label}资产${shotId ? "并关联到当前镜头" : ""}`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "上传参考图失败");
         }
@@ -597,58 +599,58 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         const target = project.assets.find((item) => item.id === assetId);
         const cleaned = nextName.trim().replace(/@+/g, "");
         if (!target || !cleaned || cleaned === target.name) return;
-        const oldMention = `@${target.name}`;
-        const newMention = `@${cleaned}`;
-        mutateProject(project.id, (current) => ({
-            ...current,
-            assets: current.assets.map((item) => (item.id === assetId ? { ...item, name: cleaned } : item)),
-            episodes: getProjectEpisodes(current).map((ep) => ({
-                ...ep,
-                shots: ep.shots.map((shot) =>
-                    shot.videoPrompt.includes(oldMention) ? { ...shot, videoPrompt: shot.videoPrompt.split(oldMention).join(newMention) } : shot,
-                ),
-            })),
-        }));
+        handleSaveAssetEditor({ ...target, name: cleaned }, true);
     };
 
     const openCreateAssetModal = (defaultKind: ComicDramaAssetKind = "character") => {
         setAssetEditor({ open: true, asset: null, defaultKind });
     };
 
-    const openEditAssetModal = (asset: ComicDramaAsset) => {
-        setAssetEditor({ open: true, asset, defaultKind: asset.kind });
+    const openEditAssetModal = (asset: ComicDramaAsset, referenceFiles?: File[]) => {
+        setAssetEditor({ open: true, asset, defaultKind: asset.kind, referenceFiles });
     };
 
     const handleSaveAssetEditor = (nextAsset: ComicDramaAsset, isEdit: boolean) => {
         if (!project) return;
         if (isEdit) {
             const previous = project.assets.find((item) => item.id === nextAsset.id);
-            const renamed = Boolean(previous && previous.name !== nextAsset.name);
-            const oldMention = previous ? `@${previous.name}` : "";
-            const newMention = `@${nextAsset.name}`;
+            if (!previous) return;
+            const rename = (text: string) => text.replace(/([@$#])([^\s@$#，。！？、；：,.!?;:()（）【】「」“”/]+)/g, (token, marker, name) => {
+                if (name !== previous.name) return token;
+                if ((marker === "$" && previous.kind !== "scene") || (marker === "#" && previous.kind !== "prop")) return token;
+                if (marker === "@" && project.assets.some((a) => a.id !== previous.id && a.name === name)) return token;
+                return marker + nextAsset.name;
+            });
+            const renamed = previous.name !== nextAsset.name;
             mutateProject(project.id, (current) => ({
                 ...current,
-                assets: current.assets.map((item) => (item.id === nextAsset.id ? nextAsset : item)),
-                ...(renamed && oldMention
-                    ? {
-                          episodes: getProjectEpisodes(current).map((ep) => ({
-                              ...ep,
-                              shots: ep.shots.map((shot) =>
-                                  shot.videoPrompt.includes(oldMention)
-                                      ? { ...shot, videoPrompt: shot.videoPrompt.split(oldMention).join(newMention) }
-                                      : shot,
-                              ),
-                          })),
-                      }
-                    : {}),
+                assets: current.assets.map((item) => item.id === nextAsset.id ? nextAsset : renamed ? { ...item, prompt: rename(item.prompt) } : item),
+                ...(renamed && {
+                    episodes: getProjectEpisodes(current).map((ep) => ({
+                        ...ep,
+                        shots: ep.shots.map((shot) => ({ ...shot, videoPrompt: rename(shot.videoPrompt), imagePrompt: rename(shot.imagePrompt) })),
+                    })),
+                }),
             }));
+
             message.success(`已保存「${nextAsset.name}」`);
         } else {
             mutateProject(project.id, (current) => ({
                 ...current,
                 assets: [...current.assets, nextAsset],
             }));
+            resetAssetFilters();
+            if (assetFilter !== "all") setAssetFilter(nextAsset.kind);
             message.success(`已创建「${nextAsset.name}」`);
+        }
+    };
+
+    const openDramaCanvas = (content?: Pick<CanvasProject, "nodes" | "connections">) => {
+        if (!project) return;
+        try {
+            navigate(`/canvas/${sendDramaToCanvas(project, content)}`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "打开画布失败");
         }
     };
 
@@ -657,10 +659,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         if (draftAsset.name.trim() || draftAsset.imageUrl || draftAsset.prompt.trim()) {
             handleSaveAssetEditor(draftAsset, isEdit);
         }
-        const payload = buildCanvasFromDramaAsset(project, draftAsset);
-        const canvasId = importCanvasProject({ title: payload.title, nodes: payload.nodes, connections: payload.connections });
-        message.success("已在无限画布打开该资产");
-        navigate(`/canvas/${canvasId}`);
+        openDramaCanvas(buildCanvasFromDramaAsset(project, draftAsset));
     };
 
     const handlePickFromMyAssets = (payload: InsertAssetPayload) => {
@@ -671,9 +670,13 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
             error: undefined,
             imageUrl: payload.dataUrl,
             storageKey: payload.storageKey,
+            publicUrl: undefined,
+            width: undefined,
+            height: undefined,
+            mimeType: undefined,
         });
         setPickerAssetId(null);
-        message.success("已从素材库关联参考图");
+        message.success("已从素材库更新设定图");
     };
 
     const handleSaveAssetToLibrary = (asset: ComicDramaAsset) => {
@@ -682,7 +685,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
             kind: "image",
             title: asset.name,
             coverUrl: asset.imageUrl,
-            tags: ["喵呜漫剧", ASSET_KIND_META[asset.kind].label],
+            tags: ["喵呜漫剧", assetKinds[asset.kind].label],
             source: "comic-drama",
             note: asset.prompt || asset.description,
             data: {
@@ -697,9 +700,18 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         message.success(`已收藏「${asset.name}」到素材库`);
     };
 
+    const openSplitDialog = () => {
+        if (!project) return;
+        const [shot] = project.shots;
+        // 只替换完全未编辑的初始占位镜头，保留用户调整过的镜头和生成记录。
+        const untouched = project.shots.length === 1 && JSON.stringify(shot) === JSON.stringify({ ...createEmptyShot(1, project.defaultSeconds), id: shot.id });
+        setSplitMode(project.shots.length && !untouched ? "append" : "replace");
+        setSplitModalOpen(true);
+    };
+
     const handleSplitShots = async () => {
         if (!project || !ensureAiReady("text")) return;
-        if (!project.script.trim()) return message.warning("请先在「剧本拆解」填写剧本正文");
+        if (!project.script.trim()) return message.warning("请先在「剧本创作」填写剧本正文");
         setSplitLoading(true);
         try {
             const created = await splitScriptToShots(effectiveConfig, project, {
@@ -853,7 +865,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                 height: uploaded.height,
                 mimeType: uploaded.mimeType,
             };
-            patchShot(project.id, shotId, { image: media, usePrevLastFrame: true });
+            patchShot(project.id, shotId, { image: { ...media, tailFrame: true }, usePrevLastFrame: true });
             message.success("已抓取上一镜尾帧作为本镜衔接参考");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "抓取尾帧失败");
@@ -863,6 +875,49 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
     const handleClearPrevTailFrame = (shotId: string) => {
         if (!project) return;
         patchShot(project.id, shotId, { image: undefined, usePrevLastFrame: false });
+    };
+
+    const generateStoryboard = async (targets: ComicDramaShot[]) => {
+        if (!project || batchAbortRef.current || !targets.length) return;
+        for (const model of new Set(targets.map((shot) => shot.imageModel))) {
+            if (!ensureAiReady("image", model)) return;
+        }
+        const controller = new AbortController();
+        batchAbortRef.current = controller;
+        let completed = 0;
+        let failed = 0;
+        const progress = () => setBatchLabel(`分镜预演 ${completed}/${targets.length}`);
+        progress();
+        try {
+            await runWithConcurrency(targets, batchConcurrency, controller.signal, async (shot) => {
+                patchShot(project.id, shot.id, { imageStatus: "loading", imageError: undefined });
+                try {
+                    const images = await generateShotKeyframeImage(effectiveConfig, project, shot, controller.signal, targets);
+                    controller.signal.throwIfAborted();
+                    const versions = images.map((image) => ({ ...image, id: nanoid(), createdAt: new Date().toISOString() }));
+                    mutateShotById(project.id, shot.id, (current) => ({
+                        ...current,
+                        imageStatus: "success",
+                        imageHistory: [...(current.imageHistory || []), ...versions],
+                    }));
+                } catch (error) {
+                    if (controller.signal.aborted) {
+                        patchShot(project.id, shot.id, { imageStatus: shot.image || shot.imageHistory?.length ? "success" : "idle" });
+                        return;
+                    }
+                    failed++;
+                    patchShot(project.id, shot.id, { imageStatus: "error", imageError: error instanceof Error ? error.message : "预演图生成失败" });
+                }
+                completed++;
+                progress();
+            });
+            if (controller.signal.aborted) message.info("已停止预演，已完成的候选图已保留");
+            else if (failed) message.warning(`${failed} 个片段未能生成，请查看对应片段的提示`);
+            else message.success(`${completed} 个片段的预演图已就绪，请选图后采用`);
+        } finally {
+            batchAbortRef.current = null;
+            setBatchLabel("");
+        }
     };
 
     const runBatchShotTargets = async (targets: ComicDramaShot[]) => {
@@ -919,10 +974,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         if (!project.shots.length && !project.assets.some((item) => item.imageUrl)) {
             return message.warning("当前项目还没有可发到画布的设定图或分镜");
         }
-        const payload = buildCanvasFromDramaProject(project);
-        const canvasId = importCanvasProject({ title: payload.title, nodes: payload.nodes, connections: payload.connections });
-        message.success("已生成画布分镜项目");
-        navigate(`/canvas/${canvasId}`);
+        openDramaCanvas(buildCanvasFromDramaProject(project));
     };
 
     const handleExportVideos = async (episodeId?: string) => {
@@ -1036,9 +1088,19 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
     };
 
     const filteredAssets = useMemo(() => {
-        if (!project) return [];
-        return assetFilter === "all" ? project.assets : project.assets.filter((item) => item.kind === assetFilter);
-    }, [assetFilter, project]);
+        const query = assetSearch.trim().toLowerCase();
+        return project?.assets.filter((asset) => {
+            if (assetFilter !== "all" && asset.kind !== assetFilter) return false;
+            if (assetEpisode !== "all" && asset.episodeIds?.length && !asset.episodeIds.includes(assetEpisode)) return false;
+            if (assetStatus === "missing" && asset.imageUrl) return false;
+            if (assetStatus === "ready" && !asset.imageUrl) return false;
+            if (assetStatus === "refs" && !asset.referenceImages?.length) return false;
+            return !query || [asset.name, asset.description].some((value) => value.toLowerCase().includes(query));
+        }) ?? [];
+    }, [assetFilter, assetSearch, assetStatus, assetEpisode, project?.assets]);
+    const pendingAssets = filteredAssets.filter((asset) => !asset.imageUrl && asset.status !== "loading");
+    const createKind = assetFilter === "all" ? "character" : assetFilter;
+    const createLabel = assetFilter === "all" ? "新建资产" : `新建${assetKinds[assetFilter].label}`;
 
     const isBatchBusy = Boolean(batchLabel);
 
@@ -1181,7 +1243,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                                         </div>
                                         <h3 className="mt-2.5 truncate text-base font-semibold text-foreground group-hover:text-primary">{item.title}</h3>
                                         <p className="mt-1 line-clamp-2 min-h-[36px] text-xs leading-5 text-muted-foreground">
-                                            {item.script.trim() || "暂无剧本内容，点击进入继续创作"}
+                                            {item.script.trim() || item.outline?.trim() || item.storySetting?.trim() || "暂无剧本内容，点击进入继续创作"}
                                         </p>
                                         <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-2.5 text-[11px] text-muted-foreground">
                                             <span>
@@ -1287,7 +1349,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
 
                     <div className="my-1.5 h-px w-5 bg-border/70" />
 
-                    <Tooltip title="剧本拆解" placement="right">
+                    <Tooltip title="剧本创作" placement="right">
                         <button
                             type="button"
                             onClick={() => setStage("script")}
@@ -1334,13 +1396,15 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
 
                     <div className="my-1.5 h-px w-5 bg-border/70" />
 
-                    <Tooltip title="无限画布" placement="right">
-                        <Link
-                            to="/canvas"
-                            className="flex size-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
+                    <Tooltip title="本项目的无限画布" placement="right">
+                        <button
+                            type="button"
+                            aria-label="本项目的无限画布"
+                            onClick={() => openDramaCanvas()}
+                            className="flex size-9 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
                         >
                             <LayoutGrid className="size-[17px]" />
-                        </Link>
+                        </button>
                     </Tooltip>
 
                     <Tooltip title="我的素材库" placement="right">
@@ -1714,15 +1778,27 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
 
                         <div className="mx-1 h-4 w-px bg-border/70" />
 
-                        <button
-                            type="button"
-                            disabled={exportingZip || !stats.videoReady}
-                            onClick={() => void handleExportVideos()}
-                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-xs transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                            <Download className="size-3.5" />
-                            <span>导出成片</span>
-                        </button>
+                        {stage === "script" ? (
+                            <Select<ComicDramaAspectRatio>
+                                aria-label="项目默认画面比例"
+                                variant="borderless"
+                                size="small"
+                                value={project.aspectRatio}
+                                options={["9:16", "16:9", "1:1"].map((value) => ({ value, label: value }))}
+                                onChange={(aspectRatio) => updateProject(project.id, { aspectRatio })}
+                                className="min-w-[78px] [&_.ant-select-selection-item]:!text-xs"
+                            />
+                        ) : (
+                            <button
+                                type="button"
+                                disabled={exportingZip || !stats.videoReady}
+                                onClick={() => void handleExportVideos()}
+                                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-xs transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                <Download className="size-3.5" />
+                                <span>导出成片</span>
+                            </button>
+                        )}
                     </div>
                 </header>
 
@@ -1739,6 +1815,10 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                             isBatchBusy={isBatchBusy}
                             onAddEpisode={() => handleAddEpisode(false)}
                             onOpenEpisodeShots={(epId) => handleSelectEpisode(epId, "shots")}
+                            onPreviewEpisode={(epId) => {
+                                handleSelectEpisode(epId, "shots");
+                                setStoryboardOpen(true);
+                            }}
                             onOpenEpisodeScript={(epId) => handleSelectEpisode(epId, "script")}
                             onRenameEpisode={handleRenameEpisode}
                             onDuplicateEpisode={handleDuplicateEpisode}
@@ -1841,6 +1921,14 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                                     onAddShotEnd={() => addNewShot()}
                                     toolbarLeft={
                                         <>
+                                            <button
+                                                type="button"
+                                                onClick={() => setStoryboardOpen(true)}
+                                                disabled={!activeShot}
+                                                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-primary hover:bg-accent disabled:opacity-40"
+                                            >
+                                                <Clapperboard size={15} />分镜预演
+                                            </button>
                                             {isBatchBusy ? (
                                                 <button
                                                     type="button"
@@ -1874,10 +1962,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
 
                                             <button
                                                 type="button"
-                                                onClick={() => {
-                                                    setSplitMode(project.shots.length ? "append" : "replace");
-                                                    setSplitModalOpen(true);
-                                                }}
+                                                onClick={openSplitDialog}
                                                 className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-foreground transition hover:bg-black/5 dark:hover:bg-white/10"
                                             >
                                                 <Wand2 className="size-3.5 text-muted-foreground" />
@@ -1911,7 +1996,8 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                                             <button
                                                 type="button"
                                                 onClick={handleSendToCanvas}
-                                                className="hidden h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition hover:bg-black/5 hover:text-foreground lg:inline-flex dark:hover:bg-white/10"
+                                                title="将本集分镜和设定图追加到本项目的无限画布"
+                                                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
                                             >
                                                 <Maximize2 className="size-3.5" />
                                                 <span>发到画布</span>
@@ -1924,7 +2010,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                                                     exportDramaShotSheet(project);
                                                     message.success("已导出分镜任务表 (.md)");
                                                 }}
-                                                className="hidden h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition hover:bg-black/5 hover:text-foreground xl:inline-flex disabled:opacity-35 dark:hover:bg-white/10"
+                                                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition hover:bg-black/5 hover:text-foreground disabled:opacity-35 dark:hover:bg-white/10"
                                             >
                                                 <FileSpreadsheet className="size-3.5" />
                                                 <span>导出任务表</span>
@@ -1946,345 +2032,95 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                         </>
                     ) : null}
 
-                    {/* ==================== 阶段 01：剧本拆解 ==================== */}
-                    {stage === "script" ? (
-                        <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-card ring-1 ring-border/75">
-                            <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-5">
-                                <div className="flex min-w-0 items-center gap-2">
-                                    <Input
-                                        value={project.title}
-                                        onChange={(event) => updateProject(project.id, { title: event.target.value })}
-                                        variant="borderless"
-                                        placeholder="输入漫剧名称"
-                                        className="!w-52 !px-0 !text-[15px] font-semibold"
-                                    />
-                                    {activeEpisode ? (
-                                        <>
-                                            <span className="text-border">/</span>
-                                            <Select
-                                                size="small"
-                                                variant="borderless"
-                                                value={activeEpisode.id}
-                                                onChange={(epId) => handleSelectEpisode(epId, "script")}
-                                                options={episodes.map((ep) => ({
-                                                    label: `第 ${ep.number} 集 · ${ep.title}`,
-                                                    value: ep.id,
-                                                }))}
-                                                popupMatchSelectWidth={180}
-                                                className="min-w-[120px] max-w-[200px] font-medium [&_.ant-select-selection-item]:!text-xs"
-                                            />
-                                            <Tooltip title="新增一集剧本">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleAddEpisode(true)}
-                                                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
-                                                >
-                                                    <Plus className="size-3.5" />
-                                                </button>
-                                            </Tooltip>
-                                        </>
-                                    ) : null}
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                    <button
-                                        type="button"
-                                        onClick={() => scriptFileRef.current?.click()}
-                                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-medium text-foreground transition hover:bg-black/5 dark:hover:bg-white/10"
-                                    >
-                                        <Upload className="size-3.5 text-muted-foreground" />
-                                        <span>导入文本</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        disabled={scriptLoading}
-                                        onClick={() => void handleExpandScript()}
-                                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-medium text-foreground transition hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
-                                    >
-                                        {scriptLoading ? <LoaderCircle className="size-3.5 animate-spin text-primary" /> : <Wand2 className="size-3.5 text-primary" />}
-                                        <span>智能扩写剧本</span>
-                                    </button>
-                                </div>
-                            </div>
+                    <StudioScriptWorkspace
+                        key={project.id}
+                        project={project}
+                        visible={stage === "script"}
+                        ensureTextModel={() => ensureAiReady("text")}
+                        onSelectEpisode={handleSelectEpisode}
+                        onAddEpisode={() => handleAddEpisode(true)}
+                        onSplit={openSplitDialog}
+                        onExtract={handleExtractAssets}
+                        extracting={extractLoading}
+                    />
 
-                            <textarea
-                                value={project.script}
-                                onChange={(event) => updateProject(project.id, { script: event.target.value })}
-                                placeholder="在这里输入故事创意、小说片段或现成剧本正文，支持固定框内滑动编辑..."
-                                className="studio-scrollbar mx-auto h-full min-h-0 w-full max-w-4xl flex-1 resize-none overflow-y-auto border-0 bg-transparent px-6 py-6 text-[14px] leading-[1.9] text-foreground outline-none placeholder:text-muted-foreground/65"
-                            />
-
-                            <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-t border-border/70 px-5">
-                                <span className="text-xs text-muted-foreground">当前字数：{project.script.trim().length} 字</span>
-                                <div className="flex items-center gap-2">
-                                    <Button
-                                        icon={<Film className="size-3.5" />}
-                                        onClick={() => {
-                                            setSplitMode(project.shots.length ? "append" : "replace");
-                                            setSplitModalOpen(true);
-                                        }}
-                                    >
-                                        直接拆镜头
-                                    </Button>
-                                    <Button type="primary" loading={extractLoading} icon={<Users className="size-3.5" />} onClick={() => void handleExtractAssets()}>
-                                        下一步：智能提取角色与场景
-                                    </Button>
-                                </div>
-                            </div>
-
-                            <input
-                                ref={scriptFileRef}
-                                type="file"
-                                accept=".txt,.md,text/plain,text/markdown"
-                                className="hidden"
-                                onChange={(event) => {
-                                    void handleImportScriptFile(event.target.files?.[0]);
-                                    event.target.value = "";
-                                }}
-                            />
-                        </section>
-                    ) : null}
-
-                    {/* ==================== 阶段 02：角·场景图库 ==================== */}
                     {stage === "assets" ? (
-                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-card ring-1 ring-border/75">
-                            <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-2">
+                        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl bg-card ring-1 ring-border/75">
+                            <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4">
                                 <Segmented
-                                    size="small"
                                     value={assetFilter}
                                     onChange={(value) => setAssetFilter(value as "all" | ComicDramaAssetKind)}
                                     options={[
                                         { label: `全部 (${project.assets.length})`, value: "all" },
-                                        { label: `人物 (${project.assets.filter((item) => item.kind === "character").length})`, value: "character" },
-                                        { label: `场景 (${project.assets.filter((item) => item.kind === "scene").length})`, value: "scene" },
-                                        { label: `道具 (${project.assets.filter((item) => item.kind === "prop").length})`, value: "prop" },
+                                        ...assetTypes.map((kind) => ({label: `${assetKinds[kind].label} (${project.assets.filter((item) => item.kind === kind).length})`, value: kind})),
                                     ]}
                                 />
-
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                    <button
-                                        type="button"
-                                        disabled={extractLoading}
-                                        onClick={() => void handleExtractAssets()}
-                                        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-foreground transition hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
-                                    >
-                                        {extractLoading ? <LoaderCircle className="size-3.5 animate-spin text-primary" /> : <Sparkles className="size-3.5 text-primary" />}
-                                        <span>从剧本提取设定</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => openCreateAssetModal(assetFilter === "all" ? "character" : assetFilter)}
-                                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-foreground transition hover:bg-black/5 dark:hover:bg-white/10"
-                                    >
-                                        <Plus className="size-3.5 text-muted-foreground" />
-                                        <span>创建新形象</span>
-                                    </button>
+                                    <Button type="text" loading={extractLoading} icon={<Sparkles className="size-4 text-primary"/>} onClick={handleExtractAssets}>从剧本提取</Button>
+                                    <Dropdown trigger={["click"]} menu={{
+                                        items: assetTypes.map((kind) => ({key:kind, label:`导入为${assetKinds[kind].label}（每张图一项）`})),
+                                        onClick: ({key}) => { importKind.current = key as ComicDramaAssetKind; importImages.current?.click(); },
+                                    }}>
+                                        <Button type="text" icon={<Upload size={15}/>}>批量导入</Button>
+                                    </Dropdown>
+                                    <input ref={importImages} hidden type="file" multiple accept="image/*" aria-label="批量导入设定图" onChange={(event) => {
+                                        const files = Array.from(event.target.files ?? []).filter((file) => file.type.startsWith("image/"));
+                                        if (files.length) void handleQuickUploadAssets(importKind.current,files);
+                                        else message.warning("请选择图片文件");
+                                        event.target.value = "";
+                                    }}/>
+                                    <Button icon={<Plus size={15}/>} onClick={() => openCreateAssetModal(createKind)}>{createLabel}</Button>
                                     {isBatchBusy ? (
-                                        <Button size="small" danger type="primary" icon={<Square className="size-2.5 fill-current" />} onClick={handleStopBatch}>
-                                            停止批量
-                                        </Button>
+                                        <Button danger type="primary" icon={<Square className="size-3 fill-current" />} onClick={handleStopBatch}>停止批量</Button>
                                     ) : (
-                                        <Button
-                                            size="small"
-                                            type="primary"
-                                            disabled={!project.assets.some((item) => !item.imageUrl)}
-                                            icon={<ImagePlus className="size-3" />}
-                                            onClick={() => void handleBatchAssetImages()}
-                                        >
-                                            批量生成定妆图
+                                        <Button type="primary" disabled={!pendingAssets.length} title="只生成当前筛选范围内缺少设定图的资产" icon={<ImagePlus size={15}/>} onClick={handleBatchAssetImages}>
+                                            批量生成设定图 ({pendingAssets.length})
                                         </Button>
                                     )}
-                                    <button
-                                        type="button"
-                                        onClick={() => setStage("episodes")}
-                                        className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-primary transition hover:bg-accent"
-                                    >
-                                        <span>去分集视频</span>
-                                        <ArrowRight className="size-3.5" />
-                                    </button>
+                                    <Button type="text" onClick={() => setStage("episodes")} className="!text-primary">去分集视频<ArrowRight size={14}/></Button>
                                 </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 border-b border-border/70 px-5 py-3 text-xs text-muted-foreground">
+                                <Input allowClear prefix={<Search size={14} className="mr-1 text-muted-foreground"/>} value={assetSearch} onChange={(e) => setAssetSearch(e.target.value)}
+                                    placeholder="搜索名称、特征" className="!w-52 !text-xs"/>
+                                <Select aria-label="按集数筛选" className="min-w-32 max-w-48" value={assetEpisode} onChange={setAssetEpisode}
+                                    options={[{value:"all",label:"全部集数"}, ...episodes.map((ep) => ({value:ep.id,label:ep.title}))]} />
+                                <Select aria-label="按图片筛选" className="min-w-32" value={assetStatus} onChange={setAssetStatus}
+                                    options={[{value:"all",label:"全部状态"},{value:"missing",label:"缺设定图"},{value:"ready",label:"已有设定图"},{value:"refs",label:"有生图参考"}]} />
+                                <span className="ml-1">共 {filteredAssets.length} 项 · 已有设定图 {filteredAssets.filter((a) => a.imageUrl).length} 项</span>
+                                {(assetEpisode !== "all" || assetStatus !== "all" || assetSearch || assetFilter !== "all") && <button className="cursor-pointer text-primary" onClick={resetAssetFilters}>清空筛选</button>}
+                                <span className="ml-auto hidden xl:inline">设定图用于分镜，拖图到卡片可添加生图参考</span>
                             </div>
 
                             <div className="studio-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
                                 {!filteredAssets.length ? (
-                                    <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/70 p-6 text-center">
-                                        <Empty description="还没有角色或场景设定，先从剧本自动提取或创建新形象" />
+                                    <div className="flex h-full min-h-[240px] flex-col items-center justify-center gap-4 text-center">
+                                        <Empty description={project.assets.length ? "当前筛选下没有资产" : "从本集剧本提取人物、场景与关键道具，也可以上传图片或手动创建"} />
                                         <div className="flex items-center gap-2">
-                                            <Button type="primary" size="small" loading={extractLoading} icon={<Sparkles className="size-3.5" />} onClick={() => void handleExtractAssets()}>
-                                                从剧本提取角色与场景
-                                            </Button>
-                                            <Button size="small" icon={<Plus className="size-3.5" />} onClick={() => openCreateAssetModal(assetFilter === "all" ? "character" : assetFilter)}>
-                                                创建新形象
-                                            </Button>
+                                            {project.assets.length ? <Button onClick={resetAssetFilters}>清空筛选</Button> : <Button loading={extractLoading} onClick={handleExtractAssets}>从剧本提取</Button>}
+                                            <Button type="primary" icon={<Plus size={15} />} onClick={() => openCreateAssetModal(createKind)}>{createLabel}</Button>
                                         </div>
                                     </div>
                                 ) : (
-                                    <div className="grid grid-cols-[repeat(auto-fill,minmax(244px,1fr))] gap-3.5">
-                                        {filteredAssets.map((asset) => {
-                                            const meta = ASSET_KIND_META[asset.kind];
-                                            return (
-                                                <div
-                                                    key={asset.id}
-                                                    className="group flex flex-col overflow-hidden rounded-lg border border-border bg-card transition hover:border-primary/50"
-                                                >
-                                                    <div className="relative aspect-[4/3] overflow-hidden bg-muted/60">
-                                                        <span className={cn("absolute left-2 top-2 z-10 rounded px-1.5 py-0.5 text-[9.5px] font-medium ring-1 backdrop-blur-sm", meta.badgeClass)}>
-                                                            {meta.label}
-                                                        </span>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() =>
-                                                                mutateProject(project.id, (current) => ({
-                                                                    ...current,
-                                                                    assets: current.assets.filter((item) => item.id !== asset.id),
-                                                                    episodes: getProjectEpisodes(current).map((ep) => ({
-                                                                        ...ep,
-                                                                        shots: ep.shots.map((shot) => ({
-                                                                            ...shot,
-                                                                            assetIds: shot.assetIds.filter((id) => id !== asset.id),
-                                                                        })),
-                                                                    })),
-                                                                }))
-                                                            }
-                                                            className="absolute right-1.5 top-1.5 z-10 inline-flex size-5 cursor-pointer items-center justify-center rounded bg-card/85 text-muted-foreground opacity-0 backdrop-blur-sm transition hover:text-rose-500 group-hover:opacity-100"
-                                                        >
-                                                            <Trash2 className="size-3" />
-                                                        </button>
-
-                                                        {asset.imageUrl ? (
-                                                            <>
-                                                                <img
-                                                                    src={asset.imageUrl}
-                                                                    alt={asset.name}
-                                                                    className="h-full w-full cursor-pointer object-cover transition duration-300 group-hover:scale-[1.03]"
-                                                                    onClick={() => setPreviewMedia({ kind: "image", url: asset.imageUrl!, title: asset.name })}
-                                                                />
-                                                                <div className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1 rounded-md bg-card/90 px-1.5 py-0.5 opacity-0 shadow-sm backdrop-blur-md transition group-hover:opacity-100">
-                                                                    <div className="flex items-center gap-0.5">
-                                                                        <Tooltip title="编辑形象 / 音色 / 集数">
-                                                                            <Button size="small" type="text" icon={<Pencil className="size-3" />} onClick={() => openEditAssetModal(asset)} />
-                                                                        </Tooltip>
-                                                                        <Tooltip title="放大预览">
-                                                                            <Button
-                                                                                size="small"
-                                                                                type="text"
-                                                                                icon={<Expand className="size-3" />}
-                                                                                onClick={() => setPreviewMedia({ kind: "image", url: asset.imageUrl!, title: asset.name })}
-                                                                            />
-                                                                        </Tooltip>
-                                                                        <Tooltip title="上传替换">
-                                                                            <Button
-                                                                                size="small"
-                                                                                type="text"
-                                                                                icon={<Upload className="size-3" />}
-                                                                                onClick={() => {
-                                                                                    assetUploadIdRef.current = asset.id;
-                                                                                    assetUploadRef.current?.click();
-                                                                                }}
-                                                                            />
-                                                                        </Tooltip>
-                                                                        <Tooltip title="从素材库选择">
-                                                                            <Button size="small" type="text" icon={<Layers className="size-3" />} onClick={() => setPickerAssetId(asset.id)} />
-                                                                        </Tooltip>
-                                                                        <Tooltip title="收藏到素材库">
-                                                                            <Button size="small" type="text" icon={<FolderPlus className="size-3" />} onClick={() => handleSaveAssetToLibrary(asset)} />
-                                                                        </Tooltip>
-                                                                    </div>
-                                                                    <Button
-                                                                        size="small"
-                                                                        type="primary"
-                                                                        loading={asset.status === "loading"}
-                                                                        disabled={isBatchBusy && asset.status !== "loading"}
-                                                                        onClick={() => void handleGenerateAssetImage(asset.id)}
-                                                                    >
-                                                                        重绘
-                                                                    </Button>
-                                                                </div>
-                                                            </>
-                                                        ) : asset.status === "loading" ? (
-                                                            <div className="flex h-full flex-col items-center justify-center gap-1.5 text-[11px] text-primary">
-                                                                <LoaderCircle className="size-5 animate-spin" />
-                                                                <span>正在绘制设定图...</span>
-                                                            </div>
-                                                        ) : (
-                                                            <div className="flex h-full flex-col items-center justify-center gap-2 px-3 py-4 text-center">
-                                                                <span className="text-[10px] leading-4 text-muted-foreground">
-                                                                    {asset.kind === "character" ? "白底角色三视图" : asset.kind === "scene" ? "空景概念参考图" : "道具多视角设定图"}
-                                                                </span>
-                                                                <div className="flex items-center gap-1">
-                                                                    <Button
-                                                                        size="small"
-                                                                        type="primary"
-                                                                        disabled={isBatchBusy}
-                                                                        icon={<ImagePlus className="size-3" />}
-                                                                        onClick={() => void handleGenerateAssetImage(asset.id)}
-                                                                        className="!h-6 !px-2 !text-[10.5px]"
-                                                                    >
-                                                                        生成设定图
-                                                                    </Button>
-                                                                    <Tooltip title="打开创建/编辑窗口">
-                                                                        <Button size="small" icon={<Pencil className="size-3" />} onClick={() => openEditAssetModal(asset)} className="!size-6 !p-0" />
-                                                                    </Tooltip>
-                                                                    <Tooltip title="上传本地图片">
-                                                                        <Button
-                                                                            size="small"
-                                                                            icon={<Upload className="size-3" />}
-                                                                            onClick={() => {
-                                                                                assetUploadIdRef.current = asset.id;
-                                                                                assetUploadRef.current?.click();
-                                                                            }}
-                                                                            className="!size-6 !p-0"
-                                                                        />
-                                                                    </Tooltip>
-                                                                    <Tooltip title="从素材库选择">
-                                                                        <Button size="small" icon={<Layers className="size-3" />} onClick={() => setPickerAssetId(asset.id)} className="!size-6 !p-0" />
-                                                                    </Tooltip>
-                                                                </div>
-                                                            </div>
-                                                        )}
-                                                    </div>
-
-                                                    <div className="flex flex-1 flex-col gap-1.5 p-2.5">
-                                                        <div className="flex items-center gap-1">
-                                                            <Input
-                                                                size="small"
-                                                                variant="borderless"
-                                                                value={asset.name}
-                                                                onChange={(event) => patchAsset(project.id, asset.id, { name: event.target.value })}
-                                                                placeholder="名称"
-                                                                className="!px-0 !text-[11.5px] font-semibold"
-                                                            />
-                                                            <Select
-                                                                size="small"
-                                                                variant="borderless"
-                                                                value={asset.kind}
-                                                                onChange={(kind) => patchAsset(project.id, asset.id, { kind })}
-                                                                options={[
-                                                                    { label: "人物", value: "character" },
-                                                                    { label: "场景", value: "scene" },
-                                                                    { label: "道具", value: "prop" },
-                                                                ]}
-                                                                className="w-[66px] shrink-0 [&_.ant-select-content]:!text-[10.5px] [&_.ant-select-selection-item]:!text-[10.5px]"
-                                                            />
-                                                        </div>
-                                                        {asset.error ? <p className="m-0 text-[10px] text-rose-500">{asset.error}</p> : null}
-                                                        <Input
-                                                            size="small"
-                                                            value={asset.description}
-                                                            onChange={(event) => patchAsset(project.id, asset.id, { description: event.target.value })}
-                                                            placeholder="简短特征（发型/服装/氛围）"
-                                                            className="!text-[10.5px]"
-                                                        />
-                                                        <Input.TextArea
-                                                            value={asset.prompt}
-                                                            onChange={(event) => patchAsset(project.id, asset.id, { prompt: event.target.value })}
-                                                            autoSize={{ minRows: 5, maxRows: 8 }}
-                                                            placeholder="设定图生图提示词"
-                                                            className="!text-[10.5px] !leading-[1.45]"
-                                                        />
-                                                    </div>
-                                                </div>
-                                            );
-                                        })}
+                                    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] gap-4">
+                                        {filteredAssets.map((asset) => (
+                                            <StudioAssetCard
+                                                key={asset.id}
+                                                projectId={project.id}
+                                                asset={asset}
+                                                batchBusy={isBatchBusy}
+                                                onEdit={openEditAssetModal}
+                                                onGenerate={handleGenerateAssetImage}
+                                                onRename={handleRenameAsset}
+                                                onPreview={(url,title) => setPreviewMedia({kind:"image",url,title})}
+                                                onImage={(action) => {
+                                                    if (action === "collect") return handleSaveAssetToLibrary(asset);
+                                                    if (action === "library") return setPickerAssetId(asset.id);
+                                                    assetUploadIdRef.current = asset.id;
+                                                    assetUploadRef.current?.click();
+                                                }}
+                                            />
+                                        ))}
                                     </div>
                                 )}
                             </div>
@@ -2300,7 +2136,7 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                                     event.target.value = "";
                                 }}
                             />
-                        </div>
+                        </section>
                     ) : null}
                 </div>
             </div>
@@ -2325,6 +2161,20 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                                 onChange={(textModel) => updateProject(project.id, { textModel })}
                                 onMissingConfig={() => openConfigDialog(false, "channels")}
                             />
+                        </div>
+                        <div>
+                            <div className="mb-1.5 text-xs text-muted-foreground">分镜指令</div>
+                            <Segmented<StoryboardPreset>
+                                aria-label="分镜指令"
+                                block
+                                disabled={splitLoading}
+                                options={STORYBOARD_PRESET_OPTIONS}
+                                value={project.storyboardPreset ?? "commercial"}
+                                onChange={(storyboardPreset) => updateProject(project.id, { storyboardPreset })}
+                            />
+                            {project.storyboardPreset === "quiet" ? (
+                                <p className="mt-1.5 text-xs text-muted-foreground">每条包含视觉设定和分镜音画拆解。保留原对白，按字数分三档安排时长。</p>
+                            ) : null}
                         </div>
                         <div>
                             <div className="mb-1.5 text-xs text-muted-foreground">期望镜头数量（留空则按剧情节奏自动决定）</div>
@@ -2362,12 +2212,29 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                     project={project}
                     episodes={episodes}
                     initialAsset={assetEditor.asset}
+                    referenceFiles={assetEditor.referenceFiles}
                     defaultKind={assetEditor.defaultKind}
-                    onClose={() => setAssetEditor((prev) => ({ ...prev, open: false }))}
+                    onClose={() => setAssetEditor((prev) => ({ ...prev, open: false, referenceFiles: undefined }))}
                     onSave={handleSaveAssetEditor}
                     onOpenInCanvas={handleOpenAssetInCanvas}
                     onPreviewImage={(url, title) => setPreviewMedia({ kind: "image", url, title })}
                 />
+
+                {storyboardOpen && stage === "shots" && activeShot && (
+                    <StudioStoryboardPreview
+                        key={activeEpisode?.id}
+                        project={project}
+                        active={activeShot}
+                        onSelect={setActiveShotId}
+                        onPatch={(shotId, values) => patchShot(project.id, shotId, values)}
+                        batchLabel={batchLabel}
+                        onGenerate={generateStoryboard}
+                        onStop={handleStopBatch}
+                        onClose={() => setStoryboardOpen(false)}
+                        settings={<CanvasImageSettingsPopover config={projectImageSettingsConfig} onConfigChange={handleProjectImageConfigChange} placement="bottomRight"
+                            buttonClassName="!h-8 !max-w-[184px] !border-0 !bg-transparent !text-xs" />}
+                    />
+                )}
 
                 {/* 成片联播预览弹窗 */}
                 <StudioSequencePreviewModal

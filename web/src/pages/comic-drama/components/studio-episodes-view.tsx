@@ -30,6 +30,7 @@ type StudioEpisodesViewProps = {
     isBatchBusy: boolean;
     onAddEpisode: () => void;
     onOpenEpisodeShots: (episodeId: string) => void;
+    onPreviewEpisode: (episodeId: string) => void;
     onOpenEpisodeScript: (episodeId: string) => void;
     onRenameEpisode: (episodeId: string, nextTitle: string) => void;
     onDuplicateEpisode: (episodeId: string) => void;
@@ -48,6 +49,7 @@ export function StudioEpisodesView({
     isBatchBusy,
     onAddEpisode,
     onOpenEpisodeShots,
+    onPreviewEpisode,
     onOpenEpisodeScript,
     onRenameEpisode,
     onDuplicateEpisode,
@@ -213,6 +215,7 @@ export function StudioEpisodesView({
                                 0,
                             );
                             const coverShot = ep.shots.find((shot) => Boolean(shot.video?.url));
+                            const frames = ep.shots.map((s) => s.image || s.imageHistory?.at(-1)).filter(Boolean);
                             const isCurrent = ep.id === activeEpisodeId;
                             const isSelected = selectedSet.has(ep.id);
 
@@ -293,6 +296,8 @@ export function StudioEpisodesView({
                                                 preload="metadata"
                                                 className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
                                             />
+                                        ) : frames[0] ? (
+                                            <img src={frames[0].url} className="size-full object-cover" alt="分镜预演封面" />
                                         ) : (
                                             <div className="flex h-full w-full items-center justify-center text-muted-foreground/40">
                                                 <Play className="ml-0.5 size-5 fill-current" />
@@ -352,6 +357,10 @@ export function StudioEpisodesView({
                                                 className="mt-3 flex items-center justify-end gap-1.5"
                                                 onClick={(event) => event.stopPropagation()}
                                             >
+                                                <button type="button" disabled={!totalCount} onClick={() => onPreviewEpisode(ep.id)}
+                                                    className="mr-auto cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-primary hover:bg-accent disabled:opacity-40">
+                                                    分镜预演 {frames.length}/{totalCount}
+                                                </button>
                                                 <button
                                                     type="button"
                                                     onClick={() => onOpenEpisodeShots(ep.id)}

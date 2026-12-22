@@ -3,6 +3,7 @@ import { persist, type StorageValue } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 import { createProtectedStorage, localForageStorage } from "@/lib/localforage-storage";
+import type { ReferenceImage } from "@/types/image";
 import type { VideoGenerationTask } from "@/services/api/video";
 
 export type ComicDramaAspectRatio = "9:16" | "16:9" | "1:1";
@@ -18,6 +19,7 @@ export type ComicDramaAsset = {
     description: string;
     prompt: string;
     episodeIds?: string[];
+    referenceImages?: ReferenceImage[];
     voiceMode?: ComicDramaAssetVoiceMode;
     voiceDescription?: string;
     voiceAudioUrl?: string;
@@ -35,6 +37,7 @@ export type ComicDramaAsset = {
 };
 
 export type ComicDramaImageMedia = {
+    tailFrame?: boolean;
     id?: string;
     createdAt?: string;
     url: string;
@@ -61,6 +64,7 @@ export type ComicDramaSourceVideoRef = {
     storageKey?: string;
     startSeconds?: number;
     endSeconds?: number;
+    estimated?: boolean;
     label?: string;
 };
 
@@ -100,7 +104,20 @@ export type ComicDramaShot = {
     sourceVideo?: ComicDramaSourceVideoRef;
 };
 
+export type DramaWritingMessage = {
+    threadId: string;
+    turnId: string;
+    itemId: string;
+    role: "user" | "assistant";
+    text: string;
+    context?: string;
+    files?: string[];
+    images?: { storageKey: string }[];
+    target?: "storySetting" | "outline" | "script";
+};
+
 export type ComicDramaEpisode = {
+    writingMessages?: DramaWritingMessage[];
     id: string;
     number: number;
     title: string;
@@ -111,9 +128,22 @@ export type ComicDramaEpisode = {
     updatedAt: string;
 };
 
+export const STORYBOARD_PRESET_OPTIONS = [
+    { value: "commercial" as const, label: "商业级", tooltip: "按商业广告画质和多段硬切拆镜" },
+    { value: "quiet" as const, label: "安静指令", tooltip: "文武分镜分别编排，保留原文对白，按三档字数安排时长" },
+];
+export type StoryboardPreset = (typeof STORYBOARD_PRESET_OPTIONS)[number]["value"];
+
 export type ComicDramaProject = {
     id: string;
     title: string;
+    canvasProjectId?: string;
+    lastStage?: "script" | "assets" | "episodes" | "shots";
+    scriptSection?: "storySetting" | "outline" | "script" | "novelSource";
+    storySetting?: string;
+    outline?: string;
+    novelSource?: string;
+    storyboardPreset?: StoryboardPreset;
     episodeCode?: string;
     activeEpisodeId?: string;
     episodes?: ComicDramaEpisode[];
@@ -142,7 +172,7 @@ type ComicDramaStore = {
     hydrated: boolean;
     projects: ComicDramaProject[];
     activeProjectId: string | null;
-    createProject: (patch?: Partial<Pick<ComicDramaProject, "title" | "genre" | "aspectRatio" | "visualStyle" | "script">>) => string;
+    createProject: (patch?: Partial<Pick<ComicDramaProject, "title" | "genre" | "aspectRatio" | "visualStyle" | "script" | "lastStage">>) => string;
     setActiveProjectId: (id: string | null) => void;
     updateProject: (id: string, patch: Partial<Omit<ComicDramaProject, "id" | "createdAt">>) => void;
     mutateProject: (id: string, updater: (project: ComicDramaProject) => ComicDramaProject) => void;
@@ -155,6 +185,18 @@ type PersistedComicDramaState = Pick<ComicDramaStore, "projects" | "activeProjec
 const comicDramaStorage = createProtectedStorage<ComicDramaStore>(COMIC_DRAMA_STORE_KEY, {
     hydrate: (value) => {
         if (!Array.isArray(value.state.projects)) throw new Error("漫剧工作台本地数据格式错误，已阻止覆盖");
+        // 生图请求无法跨刷新恢复，保留原图并允许重新生成。
+        for (const project of value.state.projects) {
+            for (const episode of getProjectEpisodes(project)) {
+                for (const shot of episode.shots) {
+                    if (shot.imageStatus === "loading") shot.imageStatus = shot.image || shot.imageHistory?.length ? "success" : "idle";
+                }
+            }
+            project.shots = getActiveEpisode(project).shots;
+            for (const asset of project.assets) {
+                if (asset.status === "loading") asset.status = asset.imageUrl ? "success" : "idle";
+            }
+        }
         return value;
     },
     write: async (name, value) => {
@@ -332,6 +374,7 @@ export const useComicDramaStore = create<ComicDramaStore>()(
                 const project: ComicDramaProject = {
                     id,
                     title: patch?.title?.trim() || "未命名漫剧",
+                    lastStage: patch?.lastStage,
                     episodeCode: formatEpisodeCode(1),
                     activeEpisodeId: firstEpisode.id,
                     episodes: [firstEpisode],

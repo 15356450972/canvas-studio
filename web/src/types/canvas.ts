@@ -50,6 +50,7 @@ export type CanvasNodeMetadata = {
     composerContent?: string;
     prompt?: string;
     shotSequence?: string;
+    dramaScript?: boolean;
     sourcePrompt?: string;
     status?: CanvasNodeStatus;
     errorDetails?: string;

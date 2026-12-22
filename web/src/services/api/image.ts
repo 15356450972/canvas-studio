@@ -979,7 +979,7 @@ function buildMiaowuDreamParams(schema: DreamRequestSchema, config: AiConfig, pr
     if (properties.aspect_ratio) params.aspect_ratio = pickDreamRatio(config.size, properties.aspect_ratio.enum);
     const mode = miaowuDreamMode(schema, imageUrls.length > 0);
     if (mode && properties.mode) params.mode = mode;
-    if (imageUrls.length && properties.image_urls) params.image_urls = imageUrls;
+    if (imageUrls.length) params[properties.image_urls ? "image_urls" : "images"] = imageUrls;
     if (!params.prompt) params.prompt = withSystemPrompt(config, prompt);
     return params;
 }
@@ -1048,8 +1048,12 @@ async function resolveMiaowuReferenceUrl(config: AiConfig, reference: ReferenceI
 }
 
 async function createMiaowuImageTask(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions) {
-    const imageUrls = references.length ? await Promise.all(references.map((reference) => resolveMiaowuReferenceUrl(config, reference, options))) : [];
     const schema = await fetchMiaowuImageSchema(config, options);
+    const fields = schema.properties?.params?.properties;
+    if (references.length && !fields?.image_urls && !fields?.images) {
+        throw new Error("当前模型未提供参考图参数，请选择支持图生图的模型");
+    }
+    const imageUrls = await Promise.all(references.map((reference) => resolveMiaowuReferenceUrl(config, reference, options)));
     const created = unwrapDreamTask(
         (
             await axios.post<MiaowuImageEnvelope>(

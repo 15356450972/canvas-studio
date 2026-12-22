@@ -40,8 +40,9 @@ import { Minimap } from "@/components/canvas/canvas-mini-map";
 import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
-import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
-import { ASSET_DRAG_MIME, buildInsertPayload, CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
+import { buildInsertPayload, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { CanvasDramaAssets, useCanvasDramaAssets } from "@/components/canvas/use-canvas-drama-assets";
+import { ASSET_DRAG_MIME, CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { getCanvasToolAfterShortcut, getShouldHandleCanvasToolToggle } from "@/pages/canvas/canvas-tool-shortcut";
 import { useAgentStore } from "@/stores/use-agent-store";
@@ -50,6 +51,7 @@ import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasProjects, exportCanvasVideos, isExportableVideoNode } from "@/lib/canvas/canvas-export";
 import { arrangeCanvasNodes } from "@/lib/canvas/canvas-auto-layout";
+import { arrangeDramaScripts, dramaComposerContent } from "@/lib/canvas/canvas-drama-scripts";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
 import {
@@ -167,6 +169,7 @@ function InfiniteCanvasPage() {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const projectId = params.id || "";
+    const dramaAssets = useCanvasDramaAssets(projectId);
     const localAgentConnected = useAgentStore((state) => state.connected);
     const localAgentActivity = useAgentStore((state) => state.activity);
     const localAgentEnabled = useAgentStore((state) => state.enabled);
@@ -237,7 +240,6 @@ function InfiniteCanvasPage() {
     const [backgroundMode, setBackgroundMode] = useState<CanvasBackgroundMode>("lines");
     const [showImageInfo, setShowImageInfo] = useState(false);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
-    const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [projectLoaded, setProjectLoaded] = useState(false);
     const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
     const [nodeImageSettingsOpen, setNodeImageSettingsOpen] = useState(false);
@@ -1105,14 +1107,7 @@ function InfiniteCanvasPage() {
         return true;
     }, [getCanvasCenter]);
 
-    const arrangeCanvas = useCallback(() => {
-        const current = nodesRef.current;
-        if (current.length < 2) return;
-        const next = arrangeCanvasNodes(current, size.width / size.height);
-        if (next.some((node, index) => node !== current[index])) {
-            nodesRef.current = next;
-            setNodes(next);
-        }
+    const fitCanvasNodes = useCallback((next: CanvasNodeData[]) => {
         const bounds = nodeBounds(next);
         const padding = 96;
         const k = Math.max(0.05, Math.min(1, Math.max(1, size.width - padding * 2) / Math.max(1, bounds.right - bounds.left), Math.max(1, size.height - padding * 2) / Math.max(1, bounds.bottom - bounds.top)));
@@ -1121,12 +1116,23 @@ function InfiniteCanvasPage() {
             focusAnimRef.current = null;
         }
         setViewport({ x: size.width / 2 - (bounds.left + bounds.right) / 2 * k, y: size.height / 2 - (bounds.top + bounds.bottom) / 2 * k, k });
+    }, [size.height, size.width]);
+
+    const arrangeCanvas = useCallback(() => {
+        const current = nodesRef.current;
+        if (current.length < 2) return;
+        const next = arrangeCanvasNodes(current, size.width / size.height);
+        if (next.some((node, index) => node !== current[index])) {
+            nodesRef.current = next;
+            setNodes(next);
+        }
+        fitCanvasNodes(next);
         setSelectedNodeIds(new Set());
         setSelectedConnectionId(null);
         setToolbarNodeId(null);
         setDialogNodeId(null);
         setContextMenu(null);
-    }, [size.height, size.width]);
+    }, [fitCanvasNodes, size.height, size.width]);
 
     const resetViewport = useCallback(() => {
         setViewport({ x: size.width / 2, y: size.height / 2, k: 1 });
@@ -2948,8 +2954,20 @@ function InfiniteCanvasPage() {
             }
             const sourceNode = nodesRef.current.find((item) => item.id === node.id);
             if (!sourceNode) return;
+            const edges = connectionsRef.current;
+            const inputs = sourceNode.metadata?.dramaScript ? edges.filter((edge) => edge.toNodeId === node.id && nodeById.get(edge.fromNodeId)?.type === CanvasNodeType.Image) : [];
+            const images = inputs.map((edge) => nodeById.get(edge.fromNodeId)!);
+            const existing = sourceNode.metadata?.dramaScript && edges
+                .filter((edge) => edge.fromNodeId === node.id)
+                .map((edge) => nodeById.get(edge.toNodeId))
+                .find((item) => item?.type === CanvasNodeType.Config && item.metadata?.generationMode === "image");
+            if (existing && !images.length) {
+                focusNode(existing.id);
+                setDialogNodeId(existing.id);
+                return;
+            }
             const nodeSize = getNodeSpec(CanvasNodeType.Config);
-            const configNode = createCanvasNode(
+            const configNode = existing || createCanvasNode(
                 CanvasNodeType.Config,
                 {
                     x: sourceNode.position.x + sourceNode.width + 96 + nodeSize.width / 2,
@@ -2962,18 +2980,29 @@ function InfiniteCanvasPage() {
                     count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count),
                 },
             );
-            const connection = { id: nanoid(), fromNodeId: sourceNode.id, toNodeId: configNode.id };
-            const nextNodes = nodesRef.current.map((item) => (item.id === sourceNode.id ? { ...item, metadata: { ...item.metadata, content: prompt, prompt, status: NODE_STATUS_SUCCESS } } : item)).concat(configNode);
-            const nextConnections = [...connectionsRef.current, connection];
+            // 只在用户点「生图」时改接本镜的图片输入，保留其他镜头共用的连线。
+            const connected = new Set(edges.filter((edge) => edge.toNodeId === configNode.id).map((edge) => edge.fromNodeId));
+            const nextConnections = edges.filter((edge) => !inputs.includes(edge));
+            const added = [sourceNode, ...images].filter((input) => !connected.has(input.id));
+            for (const input of added) nextConnections.push({ id: nanoid(), fromNodeId: input.id, toNodeId: configNode.id });
+            let nextNodes = nodesRef.current;
+            if (!existing) {
+                if (images.length) configNode.metadata = { ...configNode.metadata, composerContent: dramaComposerContent(sourceNode, images) };
+                nextNodes = nextNodes.map((item) => (item.id === sourceNode.id ? { ...item, metadata: { ...item.metadata, content: prompt, prompt, status: NODE_STATUS_SUCCESS } } : item)).concat(configNode);
+            } else if (added.length && existing.metadata?.composerContent) {
+                const composerContent = [existing.metadata.composerContent, ...added.map((image) => `${image.title} 对应 @[node:${image.id}]`)].join("\n");
+                nextNodes = nextNodes.map((item) => item.id === existing.id ? { ...item, metadata: { ...item.metadata, composerContent } } : item);
+            }
             nodesRef.current = nextNodes;
             connectionsRef.current = nextConnections;
             setNodes(nextNodes);
             setConnections(nextConnections);
-            setSelectedNodeIds(new Set([configNode.id]));
+            if (images.length) focusNode(configNode.id);
+            else setSelectedNodeIds(new Set([configNode.id]));
             setSelectedConnectionId(null);
             setDialogNodeId(configNode.id);
         },
-        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message, t],
+        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, focusNode, message, nodeById, t],
     );
 
     // World-space centre of the visible viewport. Used as the insertion anchor whenever no explicit
@@ -3022,11 +3051,80 @@ function InfiniteCanvasPage() {
         [getViewportCenter],
     );
 
+    const handleAssetsInsert = useCallback(
+        async (payloads: InsertAssetPayload[], anchor?: Position) => {
+            // 同批分镜引用同一资产时只插入一张设定图，每镜保留独立连线。
+            const refs = payloads.map((item) => item.kind === "text" ? item.referenceIds || [] : []);
+            const imageIndexes = new Map<string, number>();
+            const inputs = [...payloads];
+            for (const id of new Set(refs.flat())) {
+                const image = dramaAssets?.find((item) => item.kind === "image" && item.metadata?.dramaAssetId === id);
+                if (!image) throw new Error("关联的设定图已变更，请重新选择分镜");
+                imageIndexes.set(id, inputs.length);
+                inputs.push(buildInsertPayload(image));
+            }
+            const results = await Promise.allSettled(inputs.map(async (payload): Promise<CanvasNodeData> => {
+                const center = { x: 0, y: 0 };
+                if (payload.kind === "text") return { ...createCanvasNode(CanvasNodeType.Text, center, { content: payload.content, status: NODE_STATUS_SUCCESS, dramaScript: payload.referenceIds?.length ? true : undefined }), title: payload.title };
+                if (payload.kind === "video") {
+                    const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+                    return { ...createCanvasNode(CanvasNodeType.Video, center, { content: payload.url, storageKey: payload.storageKey, status: NODE_STATUS_SUCCESS, naturalWidth: payload.width, naturalHeight: payload.height }), ...videoNodeSize(payload.width || spec.width, payload.height || spec.height), title: payload.title };
+                }
+                const preview = new Image();
+                if (payload.storageKey) {
+                    preview.src = payload.dataUrl;
+                    await preview.decode();
+                }
+                const image = payload.storageKey ? { url: payload.dataUrl, storageKey: payload.storageKey, width: preview.naturalWidth, height: preview.naturalHeight, mimeType: "", bytes: 0 } : await uploadImage(payload.dataUrl);
+                return { ...createCanvasNode(CanvasNodeType.Image, center, { ...imageMetadata(image), prompt: payload.title }), ...fitNodeSize(image.width, image.height), title: payload.title };
+            }));
+            const failed = results.filter((result) => result.status === "rejected").length;
+            if (failed) throw new Error(`${failed} 项资产读取失败，未导入任何资产，请重试`);
+            const imported = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+            if (!imported.length) return;
+            const originals = imported.slice(0, payloads.length);
+            const batch = imageIndexes.size ? arrangeDramaScripts(
+                originals,
+                refs.map((ids) => Array.from(new Set(ids), (id) => imported[imageIndexes.get(id)!])),
+                {
+                    model: effectiveConfig.imageModel || effectiveConfig.model,
+                    size: effectiveConfig.size,
+                    count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count),
+                },
+            ) : undefined;
+            const arranged = batch?.nodes ?? arrangeCanvasNodes(imported, size.width / size.height);
+            const bounds = nodeBounds(arranged);
+            const center = anchor ?? getViewportCenter();
+            let dx = center.x - (bounds.left + bounds.right) / 2;
+            const dy = center.y - (anchor ? arranged[0].position.y + arranged[0].height / 2 : (bounds.top + bounds.bottom) / 2);
+            const current = nodesRef.current;
+            if (anchor) {
+                dx = anchor.x - arranged[0].position.x - arranged[0].width / 2;
+            } else if (current.some((node) => node.position.x < bounds.right + dx && node.position.x + node.width > bounds.left + dx && node.position.y < bounds.bottom + dy && node.position.y + node.height > bounds.top + dy)) {
+                dx = nodeBounds(current).right + 64 - bounds.left;
+            }
+            const placed = arranged.map((node) => ({ ...node, position: { x: node.position.x + dx, y: node.position.y + dy } }));
+            setNodes((prev) => [...prev, ...placed]);
+            if (batch) {
+                setConnections((prev) => [...prev, ...batch.connections]);
+                if (!anchor) fitCanvasNodes(placed);
+            }
+            setSelectedNodeIds(new Set(originals.map((node) => node.id)));
+            setSelectedConnectionId(null);
+            setDialogNodeId(null);
+        },
+        [dramaAssets, effectiveConfig, fitCanvasNodes, getViewportCenter, size.width, size.height],
+    );
+
     // `anchor` is the world-space centre for the new node; omit it to insert at the viewport centre.
     const handleAssetInsert = useCallback(
         (payload: InsertAssetPayload, anchor?: Position) => {
             if (payload.kind === "text") {
-                insertAssistantText(payload.content, payload.title, anchor);
+                if (payload.referenceIds?.length) {
+                    void handleAssetsInsert([payload], anchor).catch((error) => message.error(error.message));
+                } else {
+                    insertAssistantText(payload.content, payload.title, anchor);
+                }
             } else if (payload.kind === "video") {
                 const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
                 const center = anchor ?? getViewportCenter();
@@ -3048,48 +3146,8 @@ function InfiniteCanvasPage() {
             } else {
                 insertAssistantImage({ id: `asset-${Date.now()}`, prompt: payload.title, dataUrl: payload.dataUrl, storageKey: payload.storageKey }, anchor);
             }
-            setAssetPickerOpen(false);
         },
-        [getViewportCenter, insertAssistantImage, insertAssistantText],
-    );
-
-    const handleAssetsInsert = useCallback(
-        async (payloads: InsertAssetPayload[]) => {
-            const results = await Promise.allSettled(payloads.map(async (payload): Promise<CanvasNodeData> => {
-                const center = { x: 0, y: 0 };
-                if (payload.kind === "text") return { ...createCanvasNode(CanvasNodeType.Text, center, { content: payload.content, status: NODE_STATUS_SUCCESS }), title: payload.title };
-                if (payload.kind === "video") {
-                    const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
-                    return { ...createCanvasNode(CanvasNodeType.Video, center, { content: payload.url, storageKey: payload.storageKey, status: NODE_STATUS_SUCCESS, naturalWidth: payload.width, naturalHeight: payload.height }), ...videoNodeSize(payload.width || spec.width, payload.height || spec.height), title: payload.title };
-                }
-                const preview = new Image();
-                if (payload.storageKey) {
-                    preview.src = payload.dataUrl;
-                    await preview.decode();
-                }
-                const image = payload.storageKey ? { url: payload.dataUrl, storageKey: payload.storageKey, width: preview.naturalWidth, height: preview.naturalHeight, mimeType: "", bytes: 0 } : await uploadImage(payload.dataUrl);
-                return { ...createCanvasNode(CanvasNodeType.Image, center, { ...imageMetadata(image), prompt: payload.title }), ...fitNodeSize(image.width, image.height), title: payload.title };
-            }));
-            const failed = results.filter((result) => result.status === "rejected").length;
-            if (failed) throw new Error(`${failed} 项资产读取失败，未导入任何资产，请重试`);
-            const imported = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-            if (!imported.length) return;
-            const arranged = arrangeCanvasNodes(imported, size.width / size.height);
-            const bounds = nodeBounds(arranged);
-            const center = getViewportCenter();
-            let dx = center.x - (bounds.left + bounds.right) / 2;
-            const dy = center.y - (bounds.top + bounds.bottom) / 2;
-            const current = nodesRef.current;
-            if (current.some((node) => node.position.x < bounds.right + dx && node.position.x + node.width > bounds.left + dx && node.position.y < bounds.bottom + dy && node.position.y + node.height > bounds.top + dy)) {
-                dx = nodeBounds(current).right + 64 - bounds.left;
-            }
-            const placed = arranged.map((node) => ({ ...node, position: { x: node.position.x + dx, y: node.position.y + dy } }));
-            setNodes((prev) => [...prev, ...placed]);
-            setSelectedNodeIds(new Set(placed.map((node) => node.id)));
-            setSelectedConnectionId(null);
-            setDialogNodeId(null);
-        },
-        [getViewportCenter, size.width, size.height],
+        [getViewportCenter, handleAssetsInsert, insertAssistantImage, insertAssistantText, message],
     );
 
     // Defined after handleAssetInsert so it can reuse it; it is only referenced from JSX, so the
@@ -3102,7 +3160,7 @@ function InfiniteCanvasPage() {
             // An asset dragged out of the side panel: resolve it from the store and drop it under the cursor.
             const assetId = event.dataTransfer.getData(ASSET_DRAG_MIME);
             if (assetId) {
-                const asset = useAssetStore.getState().assets.find((item) => item.id === assetId);
+                const asset = dramaAssets?.find((item) => item.id === assetId) ?? useAssetStore.getState().assets.find((item) => item.id === assetId);
                 if (asset) handleAssetInsert(buildInsertPayload(asset), basePos);
                 return;
             }
@@ -3125,7 +3183,7 @@ function InfiniteCanvasPage() {
                 }
             }
         },
-        [createAudioFileNode, createImageFileNode, createVideoFileNode, handleAssetInsert, screenToCanvas],
+        [createAudioFileNode, createImageFileNode, createVideoFileNode, dramaAssets, handleAssetInsert, screenToCanvas],
     );
 
     // Memoize every callback and render function passed to CanvasNode.
@@ -3220,7 +3278,9 @@ function InfiniteCanvasPage() {
 
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
-            <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onInsertAsset={handleAssetInsert} onInsertAssets={handleAssetsInsert} />
+            <CanvasDramaAssets.Provider value={dramaAssets}>
+                <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onInsertAsset={handleAssetInsert} onInsertAssets={handleAssetsInsert} />
+            </CanvasDramaAssets.Provider>
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
                     title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
@@ -3537,7 +3597,6 @@ function InfiniteCanvasPage() {
                     <p className="text-sm opacity-60">{t("canvas.projectPage.clearDescription")}</p>
                 </Modal>
 
-                <AssetPickerModal open={assetPickerOpen} onInsert={handleAssetInsert} onInsertMany={handleAssetsInsert} onClose={() => setAssetPickerOpen(false)} />
             </section>
         </main>
     );

@@ -361,16 +361,16 @@ export function StudioShotInspector({
                         <div className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-muted/40 py-1 pl-1.5 pr-1.5">
                             <button
                                 type="button"
-                                onClick={() => onPreviewImage(shot.image!.url, `${episodeCode}-片段${shotNo} 衔接尾帧`)}
+                                onClick={() => onPreviewImage(shot.image!.url, `${episodeCode}-片段${shotNo} 参考图`)}
                                 className="flex cursor-pointer items-center gap-1.5 text-foreground hover:text-primary"
                             >
                                 <img src={shot.image.url} alt="" className="size-5 shrink-0 rounded object-cover" />
-                                <span className="text-[11.5px] font-medium">已附带尾帧</span>
+                                <span className="text-[11.5px] font-medium">{shot.usePrevLastFrame ? "已附带尾帧" : "已附带分镜图"}</span>
                             </button>
                             <button
                                 type="button"
                                 onClick={onClearPrevTailFrame}
-                                title="移除尾帧参考"
+                                title="移除当前参考图"
                                 className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition hover:bg-black/5 hover:text-rose-500 dark:hover:bg-white/10"
                             >
                                 <X className="size-3" />

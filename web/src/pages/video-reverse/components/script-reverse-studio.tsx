@@ -11,11 +11,12 @@ import {
     Users,
     Video,
 } from "lucide-react";
-import { App, Button, Input, Tooltip } from "antd";
+import { App, Button, Input, Segmented, Tooltip } from "antd";
 
 import { useCopyText } from "@/hooks/use-copy-text";
 import { analyzeVideoToScript, type VideoReverseTransport } from "@/services/api/video-reverse";
 import { getMediaBlob } from "@/services/file-storage";
+import { STORYBOARD_PRESET_OPTIONS, type StoryboardPreset } from "@/stores/use-comic-drama-store";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import {
     mergeReverseAssets,
@@ -53,6 +54,7 @@ export function ScriptReverseStudio({
     const { message } = App.useApp();
     const copyText = useCopyText();
     const config = useEffectiveConfig();
+    const updateProject = useVideoReverseStore((state) => state.updateProject);
     const mutateProject = useVideoReverseStore((state) => state.mutateProject);
 
     const abortRef = useRef<AbortController | null>(null);
@@ -70,6 +72,9 @@ export function ScriptReverseStudio({
     const scriptValue = episode.script ?? "";
     const hasScript = Boolean(scriptValue.trim());
     const hasShots = episode.shots.length > 0;
+    const maxSeconds = episode.storyboardMaxSeconds ?? project.storyboardMaxSeconds ?? 15;
+    const preset: StoryboardPreset = project.storyboardPreset ?? "commercial";
+    const presetLabel = preset === "quiet" ? "安静指令" : "商业级";
 
     const updateScript = (nextScript: string) => {
         mutateProject(project.id, (prev) => ({
@@ -177,9 +182,8 @@ export function ScriptReverseStudio({
         abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
-        setBusyStage("正在按剧本生成商业广告级 ≤15s 分镜提示词...");
+        setBusyStage(`正在按剧本用「${presetLabel}」生成 ≤${maxSeconds || 15}s 分镜提示词...`);
         try {
-            const maxSeconds = episode.storyboardMaxSeconds ?? project.storyboardMaxSeconds ?? 15;
             const shots = await generateCommercialStoryboardFromScript(config, project, episode, {
                 script: text,
                 maxSeconds,
@@ -194,7 +198,7 @@ export function ScriptReverseStudio({
                         : ep,
                 ),
             }));
-            message.success(`已按剧本生成 ${shots.length} 条商业级 ≤${maxSeconds || 15}s 分镜提示词`);
+            message.success(`已按剧本用「${presetLabel}」生成 ${shots.length} 条 ≤${maxSeconds || 15}s 分镜提示词`);
             onGoToStoryboard();
         } catch (error) {
             if (!controller.signal.aborted) {
@@ -279,6 +283,14 @@ export function ScriptReverseStudio({
                     >
                         从剧本提取角色·场景
                     </Button>
+                    <Segmented<StoryboardPreset>
+                        aria-label="分镜指令"
+                        size="small"
+                        disabled={Boolean(busyStage)}
+                        options={STORYBOARD_PRESET_OPTIONS}
+                        value={preset}
+                        onChange={(storyboardPreset) => updateProject(project.id, { storyboardPreset })}
+                    />
                     <Button
                         type="primary"
                         ghost
@@ -288,7 +300,7 @@ export function ScriptReverseStudio({
                         icon={<Video className="size-3.5" />}
                         onClick={() => void handleGenerateStoryboardFromScript()}
                     >
-                        生成 ≤15s 商业级分镜
+                        生成 ≤{maxSeconds || 15}s {presetLabel}分镜
                     </Button>
                     <Tooltip title="带着当前改好的剧本与原视频对照，直接进入「喵呜漫剧」完整工作台">
                         <Button

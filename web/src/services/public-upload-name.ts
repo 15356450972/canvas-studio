@@ -13,6 +13,8 @@ function extensionFromType(type: string | undefined) {
     if (normalized.includes("jpeg") || normalized.includes("jpg")) return "jpg";
     if (normalized.includes("webp")) return "webp";
     if (normalized.includes("gif")) return "gif";
+    if (normalized === "image/bmp") return "bmp";
+    if (normalized === "image/avif") return "avif";
     if (normalized.includes("wav")) return "wav";
     if (normalized.includes("mp3") || normalized.includes("mpeg")) return "mp3";
     if (normalized.includes("mp4")) return "mp4";

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Download, Home, Images, LayoutGrid, Loader2, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
+import { ArrowLeft, ChevronDown, Download, Home, Images, LayoutGrid, Loader2, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
+import { Link, useParams } from "react-router-dom";
 import { Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
+import { useComicDramaStore } from "@/stores/use-comic-drama-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 export function CanvasTopBar({
@@ -66,6 +68,8 @@ export function CanvasTopBar({
     onToggleAgent: () => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
+    const { id } = useParams();
+    const drama = useComicDramaStore((state) => id ? state.projects.find((project) => project.canvasProjectId === id) : undefined);
     const { t } = useTranslation();
     const theme = canvasThemes[colorTheme];
     const titleRef = useRef<HTMLDivElement>(null);
@@ -86,6 +90,16 @@ export function CanvasTopBar({
         <>
             <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-12 items-center justify-between px-3">
                 <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
+                    {drama && (
+                        <Link
+                            to={`/comic-drama/${drama.id}`}
+                            title={`返回漫剧 · ${drama.title}`}
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-1.5 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: theme.node.text }}
+                        >
+                            <ArrowLeft className="size-4" />返回漫剧
+                        </Link>
+                    )}
                     <Tooltip title={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}>
                         <button
                             type="button"

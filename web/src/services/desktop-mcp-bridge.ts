@@ -7,6 +7,7 @@ import {
     fillAssetSourceImagesFromShots,
     generateReverseAssetReplacementImage,
 } from "@/pages/video-reverse/video-reverse-helpers";
+import { sendDramaToCanvas } from "@/pages/comic-drama/drama-canvas";
 import { router } from "@/router";
 import { isVideoTaskFailed } from "@/services/api/video";
 import { parseVideoReverseResult, type VideoReverseShot } from "@/services/api/video-reverse";
@@ -228,7 +229,7 @@ function serializeDramaProject(project: ComicDramaProject) {
             assetIds: shot.assetIds,
             assetNames: shot.assetIds.map((id) => assetNameById.get(id)).filter(Boolean),
             includeAssetRefs: shot.includeAssetRefs ?? true,
-            hasPrevTailFrame: Boolean(shot.image?.url),
+            hasPrevTailFrame: Boolean(shot.usePrevLastFrame && shot.image?.url),
             videoStatus: shot.videoStatus,
             hasVideo: Boolean(shot.video?.url),
             videoVersionCount: shot.videoHistory?.length || (shot.video?.url ? 1 : 0),
@@ -312,6 +313,11 @@ function resolveAssetIdsByNames(assets: ComicDramaAsset[], explicitIds?: unknown
         }
     }
     return Array.from(ids);
+}
+
+// 只读工具与桌面 MCP 共用同一份项目快照，创作聊天不接受模型指定的写操作。
+export async function readDramaForAssistant(projectId: string) {
+    return await handleRpc("drama_get_project", { projectId }) as ReturnType<typeof serializeDramaProject>;
 }
 
 async function handleRpc(method: string, params: RpcParams): Promise<unknown> {
@@ -661,9 +667,9 @@ async function handleRpc(method: string, params: RpcParams): Promise<unknown> {
         case "drama_send_to_canvas": {
             const project = resolveDramaProject(params.projectId);
             const payload = buildCanvasFromDramaProject(project);
-            const canvasId = canvasStore.importProject({ title: payload.title, nodes: payload.nodes, connections: payload.connections });
+            const canvasId = sendDramaToCanvas(project, payload);
             if (params.open !== false) await router.navigate(`/canvas/${canvasId}`);
-            return { canvasId, title: payload.title, nodeCount: payload.nodes.length, connectionCount: payload.connections.length };
+            return { canvasId, title: canvasStore.openProject(canvasId)?.title, nodeCount: payload.nodes.length, connectionCount: payload.connections.length };
         }
 
         case "canvas_list_projects": {

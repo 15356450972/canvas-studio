@@ -1,23 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Checkbox, Empty, Input, Modal, Pagination, Tag, theme } from "antd";
+import { App, Button, Checkbox, Empty, Input, Modal, Pagination, Segmented, Select, Tag, theme } from "antd";
 import { Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { AssetGroupSelect } from "@/components/assets/asset-group-select";
+import { canvasAssetSources, useCanvasAssetSource } from "./use-canvas-drama-assets";
 import { cn } from "@/lib/utils";
-import { matchesAssetGroup, useAssetStore, type Asset } from "@/stores/use-asset-store";
+import { matchesAssetGroup, type Asset } from "@/stores/use-asset-store";
 
-export type InsertAssetPayload = { kind: "text"; content: string; title: string } | { kind: "image"; dataUrl: string; title: string; storageKey?: string } | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number };
+export type InsertAssetPayload = { kind: "text"; content: string; title: string; referenceIds?: string[] } | { kind: "image"; dataUrl: string; title: string; storageKey?: string } | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number };
 
 type Props = {
     open: boolean;
     defaultTab?: string;
+    scriptFilter?: { episode?: string; keyword: string };
     onInsert: (payload: InsertAssetPayload) => void;
     onInsertMany?: (payloads: InsertAssetPayload[]) => Promise<void> | void;
     onClose: () => void;
 };
 
-export function AssetPickerModal({ open, onInsert, onInsertMany, onClose }: Props) {
+export function AssetPickerModal({ open, defaultTab, scriptFilter, onInsert, onInsertMany, onClose }: Props) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const [importing, setImporting] = useState(false);
@@ -38,7 +40,7 @@ export function AssetPickerModal({ open, onInsert, onInsertMany, onClose }: Prop
     };
     return (
         <Modal title={t("canvas.assetPicker.title")} open={open} onCancel={() => { if (!importingRef.current) onClose(); }} closable={!importing} keyboard={!importing} footer={null} width={860} destroyOnHidden styles={{ body: { padding: "0 24px 24px", minHeight: 480 } }}>
-            <MyAssetsTab onInsert={onInsert} onInsertMany={onInsertMany ? insertMany : undefined} importing={importing} />
+            <MyAssetsTab defaultTab={defaultTab} scriptFilter={scriptFilter} onInsert={onInsert} onInsertMany={onInsertMany ? insertMany : undefined} importing={importing} />
         </Modal>
     );
 }
@@ -78,18 +80,21 @@ function PickerCard({ title, kind, cover, selected, multiple, disabled, onClick 
     );
 }
 
-function buildPayload(asset: Asset): InsertAssetPayload {
-    if (asset.kind === "text") return { kind: "text", content: asset.data.content, title: asset.title };
+export function buildInsertPayload(asset: Asset): InsertAssetPayload {
+    if (asset.kind === "text") {
+        const ids = asset.metadata?.referenceIds;
+        return { kind: "text", content: asset.data.content, title: asset.title, referenceIds: asset.metadata?.shotId && Array.isArray(ids) ? ids : undefined };
+    }
     return asset.kind === "video" ? { kind: "video", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, width: asset.data.width, height: asset.data.height } : { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, title: asset.title };
 }
 
-function MyAssetsTab({ onInsert, onInsertMany, importing }: Pick<Props, "onInsert" | "onInsertMany"> & { importing: boolean }) {
+function MyAssetsTab({ defaultTab, scriptFilter, onInsert, onInsertMany, importing }: Pick<Props, "defaultTab" | "scriptFilter" | "onInsert" | "onInsertMany"> & { importing: boolean }) {
     const { t } = useTranslation();
     const { token } = theme.useToken();
-    const assets = useAssetStore((state) => state.assets);
-    const [keyword, setKeyword] = useState("");
+    const { assets, inDrama, scripts, episodes, source, setSource } = useCanvasAssetSource(defaultTab);
+    const [keyword, setKeyword] = useState(scriptFilter?.keyword || "");
     const [kindFilter, setKindFilter] = useState("all");
-    const [groupFilter, setGroupFilter] = useState<string>();
+    const [groupFilter, setGroupFilter] = useState(scriptFilter?.episode);
     const [page, setPage] = useState(1);
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -98,7 +103,7 @@ function MyAssetsTab({ onInsert, onInsertMany, importing }: Pick<Props, "onInser
         return assets
             .filter((a) => a.kind === "text" || a.kind === "image" || a.kind === "video")
             .filter((a) => matchesAssetGroup(a, groupFilter) && (kindFilter === "all" || a.kind === kindFilter))
-            .filter((a) => !query || [a.title, ...(a.tags || [])].join(" ").toLowerCase().includes(query));
+            .filter((a) => !query || [a.title, ...(a.tags || []), a.kind === "text" ? a.data.content : "", a.note].join(" ").toLowerCase().includes(query));
     }, [assets, keyword, kindFilter, groupFilter]);
 
     const visible = useMemo(() => filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), [filtered, page]);
@@ -111,7 +116,7 @@ function MyAssetsTab({ onInsert, onInsertMany, importing }: Pick<Props, "onInser
     }, [filtered.length]);
 
     const handleInsert = (asset: Asset) => {
-        if (!onInsertMany) return onInsert(buildPayload(asset));
+        if (!onInsertMany) return onInsert(buildInsertPayload(asset));
         setSelectedIds((current) => {
             const next = new Set(current);
             if (next.has(asset.id)) next.delete(asset.id);
@@ -122,13 +127,23 @@ function MyAssetsTab({ onInsert, onInsertMany, importing }: Pick<Props, "onInser
 
     return (
         <div className="space-y-4">
+            {source && (
+                <Segmented value={source} options={canvasAssetSources} disabled={importing} onChange={(next) => {
+                    setSource(next);
+                    setGroupFilter(undefined);
+                    setKeyword("");
+                    setKindFilter("all");
+                    setPage(1);
+                    setSelectedIds(new Set());
+                }} />
+            )}
             <div className="flex flex-wrap items-center gap-3">
                 <Input
                     className="w-56"
                     size="small"
                     disabled={importing}
                     prefix={<Search className="size-3.5" style={{ color: token.colorTextPlaceholder }} />}
-                    placeholder={t("canvas.assetPicker.search")}
+                    placeholder={scripts ? "搜索镜号、标题或台词" : t("canvas.assetPicker.search")}
                     value={keyword}
                     allowClear
                     onChange={(e) => {
@@ -137,8 +152,10 @@ function MyAssetsTab({ onInsert, onInsertMany, importing }: Pick<Props, "onInser
                         setKeyword(e.target.value);
                     }}
                 />
-                <AssetGroupSelect className="w-40" size="small" disabled={importing} allowAll value={groupFilter} onChange={(value) => { setGroupFilter(value); setPage(1); setSelectedIds(new Set()); }} />
-                <div className="flex gap-1.5">
+                {!inDrama && <AssetGroupSelect className="w-40" size="small" disabled={importing} allowAll value={groupFilter} onChange={(value) => { setGroupFilter(value); setPage(1); setSelectedIds(new Set()); }} />}
+                {scripts ? (
+                    <Select className="w-40" size="small" aria-label="筛选分集" placeholder="全部分集" allowClear disabled={importing} value={groupFilter} options={episodes} onChange={(value) => { setGroupFilter(value); setPage(1); setSelectedIds(new Set()); }} />
+                ) : <div className="flex gap-1.5">
                     {kindOptions.map((option) => (
                         <Tag.CheckableTag
                             key={option}
@@ -154,7 +171,7 @@ function MyAssetsTab({ onInsert, onInsertMany, importing }: Pick<Props, "onInser
                             {option === "all" ? t("common.all") : t(`assets.kinds.${option}`)}
                         </Tag.CheckableTag>
                     ))}
-                </div>
+                </div>}
             </div>
 
             {onInsertMany && (
@@ -166,7 +183,21 @@ function MyAssetsTab({ onInsert, onInsertMany, importing }: Pick<Props, "onInser
                 </div>
             )}
 
-            {visible.length ? (
+            {scripts && visible.length ? (
+                <div className="grid gap-1">
+                    {visible.map((asset) => (
+                        <button key={asset.id} type="button" disabled={importing} aria-pressed={selectedIds.has(asset.id)}
+                            onClick={() => handleInsert(asset)}
+                            className="flex min-w-0 cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-black/5 aria-pressed:bg-accent dark:hover:bg-white/10">
+                            <span className="shrink-0 text-xs text-primary">{selectedIds.has(asset.id) ? "已选" : asset.tags[0]}</span>
+                            <span className="min-w-0">
+                                <span className="block truncate text-sm font-medium">{asset.title}</span>
+                                <span className="block truncate text-xs text-muted-foreground">{asset.kind === "text" && asset.data.content}</span>
+                            </span>
+                        </button>
+                    ))}
+                </div>
+            ) : visible.length ? (
                 <div className="grid grid-cols-4 gap-3">
                     {visible.map((asset) => (
                         <PickerCard key={asset.id} title={asset.title} kind={asset.kind} cover={asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "")} selected={selectedIds.has(asset.id)} multiple={!!onInsertMany} disabled={importing} onClick={() => handleInsert(asset)} />
@@ -183,7 +214,7 @@ function MyAssetsTab({ onInsert, onInsertMany, importing }: Pick<Props, "onInser
             )}
             {onInsertMany && (
                 <div className="flex justify-end">
-                    <Button type="text" loading={importing} disabled={!selected.length} onClick={() => void onInsertMany(selected.map(buildPayload))}>{importing ? "正在导入" : `导入所选（${selected.length}）`}</Button>
+                    <Button type="text" loading={importing} disabled={!selected.length} onClick={() => void onInsertMany(selected.map(buildInsertPayload))}>{importing ? "正在导入" : `导入所选（${selected.length}）`}</Button>
                 </div>
             )}
         </div>
