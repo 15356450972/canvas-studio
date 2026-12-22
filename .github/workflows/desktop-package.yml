@@ -9,6 +9,8 @@ on:
       - .github/workflows/desktop-package.yml
       - desktop/build-mcp.mjs
       - desktop/mcp-server.js
+      - desktop/package-lock.json
+      - web/package-lock.json
 
 permissions:
   contents: read
