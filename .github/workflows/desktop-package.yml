@@ -2,10 +2,13 @@ name: 喵呜漫剧桌面端打包
 
 on:
   workflow_dispatch:
-  # 在开发分支修改工作流时试打包，合入 main 后按需手动运行。
+  # 在开发分支修改打包流程时试打包，合入 main 后按需手动运行。
   push:
     branches-ignore: [main]
-    paths: [.github/workflows/desktop-package.yml]
+    paths:
+      - .github/workflows/desktop-package.yml
+      - desktop/build-mcp.mjs
+      - desktop/mcp-server.js
 
 permissions:
   contents: read
@@ -32,6 +35,8 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       - run: npm run build:web --prefix desktop
       - run: npm run build:mcp --prefix desktop
+      - name: 验证内置 MCP 能独立启动
+        run: node desktop/mcp-dist/mcp-server.cjs < /dev/null
       - uses: actions/upload-artifact@v7
         with:
           name: web-mcp

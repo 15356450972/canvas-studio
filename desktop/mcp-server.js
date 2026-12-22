@@ -303,4 +303,7 @@ registerRpcTool("video_reverse_upsert_assets", "批量新增或更新视频反�
 });
 
 const transport = new StdioServerTransport();
-await server.connect(transport);
+server.connect(transport).catch((error) => {
+    console.error("MCP 服务启动失败", error);
+    process.exitCode = 1;
+});
