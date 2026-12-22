@@ -14,46 +14,14 @@ permissions:
   contents: read
 
 jobs:
-  resources:
-    name: 构建前端和 MCP
-    # web 的 npm 锁文件包含 Apple 芯片版原生构建工具，两端共用输出的 JS。
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            desktop/package-lock.json
-      - run: npm ci --prefix web --legacy-peer-deps
-      - run: npm ci --prefix desktop
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-      - run: npm run build:web --prefix desktop
-      - run: npm run build:mcp --prefix desktop
-      - name: 验证内置 MCP 能独立启动
-        run: node desktop/mcp-dist/mcp-server.cjs < /dev/null
-      - uses: actions/upload-artifact@v7
-        with:
-          name: web-mcp
-          path: |
-            web/dist/
-            desktop/mcp-dist/mcp-server.cjs
-          if-no-files-found: error
-
   package:
     name: 打包 ${{ matrix.platform }}
-    needs: resources
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macOS-arm64
-            runner: macos-latest
+            runner: macos-15
             args: --mac dmg --arm64 -c.mac.identity=-
             extension: dmg
           - platform: Windows-x64
@@ -69,18 +37,20 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - uses: actions/download-artifact@v7
-        with:
-          name: web-mcp
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+      - run: npm ci --prefix web --legacy-peer-deps
       - run: npm ci --prefix desktop
-      - name: 检查桌面资源并生成安装包
+      - name: 构建前端、MCP 和安装包
         working-directory: desktop
+        run: npm run dist -- ${{ matrix.args }} --publish never
+      - name: 检查前端资源和内置 MCP 启动
         shell: bash
         run: |
-          test -s ../web/dist/index.html
-          test -s mcp-dist/mcp-server.cjs
-          npm exec -- electron-builder ${{ matrix.args }} --publish never
+          test -s web/dist/index.html
+          test -s desktop/mcp-dist/mcp-server.cjs
+          node desktop/mcp-dist/mcp-server.cjs < /dev/null
       - uses: actions/upload-artifact@v7
         with:
           name: miaowu-${{ matrix.platform }}
