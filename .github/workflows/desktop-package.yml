@@ -56,7 +56,7 @@ jobs:
           node desktop/mcp-dist/mcp-server.cjs < /dev/null
       - name: 确认 Mac 应用包含 arm64 架构
         if: runner.os == 'macOS'
-        run: lipo -verify_arch arm64 desktop/dist/mac-arm64/*.app/Contents/MacOS/*
+        run: lipo desktop/dist/mac-arm64/*.app/Contents/MacOS/* -verify_arch arm64
       - uses: actions/upload-artifact@v7
         with:
           name: miaowu-${{ matrix.platform }}
