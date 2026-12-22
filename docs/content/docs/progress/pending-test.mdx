@@ -7,6 +7,8 @@ description: Implemented changes that still need manual verification
 
 The current release needs manual verification in these areas:
 
+- 在 GitHub Actions 运行「喵呜漫剧桌面端打包」，下载 `miaowu-macOS-arm64` 和 `miaowu-Windows-x64`，分别在对应系统检查安装、启动、前端资源加载与内置 MCP 连接。macOS 使用临时签名，未公证，Windows 未使用发布证书。工作流只上传构建产物，不创建 Release。
+
 - 在漫剧「分集视频」和视频反推的分镜工作台切换片段，缩放窗口并滚动时间轴，核对选中框、片段编号和时长。点击「展开全部」选择末尾片段再收起，确认仍能看到当前片段。窄窗口下检查漫剧「发到画布」「导出任务表」和「导出视频包」入口。
 
 - 在漫剧「剧本 → 创作助手」用「对话」连续追问，刷新并切换项目、集数和新旧对话，确认历史按集和会话隔离。测试同名人物、场景、道具的 @ 选择，添加、粘贴和移除图片，附带 TXT、Markdown 小说与视频。历史随本地项目保存，同一对话后续请求会携带之前的素材，视频沿用反推剧本的文字结果。检查「写作」草稿的追加、替换和取消。

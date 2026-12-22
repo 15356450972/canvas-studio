@@ -1,0 +1,84 @@
+name: 喵呜漫剧桌面端打包
+
+on:
+  workflow_dispatch:
+  # 在开发分支修改工作流时试打包，合入 main 后按需手动运行。
+  push:
+    branches-ignore: [main]
+    paths: [.github/workflows/desktop-package.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  resources:
+    name: 构建前端和 MCP
+    # web 的 npm 锁文件包含 Apple 芯片版原生构建工具，两端共用输出的 JS。
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+      - run: npm ci --prefix web --legacy-peer-deps
+      - run: npm ci --prefix desktop
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm run build:web --prefix desktop
+      - run: npm run build:mcp --prefix desktop
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-mcp
+          path: |
+            web/dist/
+            desktop/mcp-dist/mcp-server.cjs
+          if-no-files-found: error
+
+  package:
+    name: 打包 ${{ matrix.platform }}
+    needs: resources
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS-arm64
+            runner: macos-latest
+            args: --mac dmg --arm64 -c.mac.identity=-
+            extension: dmg
+          - platform: Windows-x64
+            runner: windows-latest
+            args: --win nsis --x64
+            extension: exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/download-artifact@v7
+        with:
+          name: web-mcp
+      - run: npm ci --prefix desktop
+      - name: 检查桌面资源并生成安装包
+        working-directory: desktop
+        shell: bash
+        run: |
+          test -s ../web/dist/index.html
+          test -s mcp-dist/mcp-server.cjs
+          npm exec -- electron-builder ${{ matrix.args }} --publish never
+      - uses: actions/upload-artifact@v7
+        with:
+          name: miaowu-${{ matrix.platform }}
+          path: desktop/dist/*.${{ matrix.extension }}
+          if-no-files-found: error
+          compression-level: 0
