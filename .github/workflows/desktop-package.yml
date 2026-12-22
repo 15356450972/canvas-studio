@@ -23,7 +23,8 @@ jobs:
       matrix:
         include:
           - platform: macOS-arm64
-            runner: macos-15
+            # 使用 Intel 构建机交叉打包，目标仍是 Apple 芯片。
+            runner: macos-15-intel
             args: --mac dmg --arm64 -c.mac.identity=-
             extension: dmg
           - platform: Windows-x64
@@ -53,6 +54,9 @@ jobs:
           test -s web/dist/index.html
           test -s desktop/mcp-dist/mcp-server.cjs
           node desktop/mcp-dist/mcp-server.cjs < /dev/null
+      - name: 确认 Mac 应用包含 arm64 架构
+        if: runner.os == 'macOS'
+        run: lipo -verify_arch arm64 desktop/dist/mac-arm64/*.app/Contents/MacOS/*
       - uses: actions/upload-artifact@v7
         with:
           name: miaowu-${{ matrix.platform }}
